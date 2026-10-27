@@ -7,7 +7,14 @@ export type CommandId =
 	| 'nextTab'
 	| 'prevTab'
 	| 'closeTab'
-	| 'saveAs';
+	| 'saveAs'
+	// Comandos do editor (multi-cursor) — tratados dentro do CodeMirror, não no handler global.
+	| 'selectNextOccurrence'
+	| 'selectAllOccurrences'
+	| 'undoSelection'
+	| 'addCursorAbove'
+	| 'addCursorBelow'
+	| 'selectLine';
 
 export interface ShortcutDef {
 	id: CommandId;
@@ -26,7 +33,35 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
 	{ id: 'saveAs', labelKey: 'shortcuts.cmd.saveAs', default: 'Ctrl+S' },
 	{ id: 'zoomIn', labelKey: 'shortcuts.cmd.zoomIn', default: 'Ctrl+=' },
 	{ id: 'zoomOut', labelKey: 'shortcuts.cmd.zoomOut', default: 'Ctrl+-' },
-	{ id: 'zoomReset', labelKey: 'shortcuts.cmd.zoomReset', default: 'Ctrl+0' }
+	{ id: 'zoomReset', labelKey: 'shortcuts.cmd.zoomReset', default: 'Ctrl+0' },
+	{ id: 'selectNextOccurrence', labelKey: 'shortcuts.cmd.selectNextOccurrence', default: 'Ctrl+D' },
+	{ id: 'selectAllOccurrences', labelKey: 'shortcuts.cmd.selectAllOccurrences', default: 'Ctrl+Shift+L' },
+	{ id: 'undoSelection', labelKey: 'shortcuts.cmd.undoSelection', default: 'Ctrl+U' },
+	{ id: 'addCursorAbove', labelKey: 'shortcuts.cmd.addCursorAbove', default: 'Ctrl+Alt+ArrowUp' },
+	{ id: 'addCursorBelow', labelKey: 'shortcuts.cmd.addCursorBelow', default: 'Ctrl+Alt+ArrowDown' },
+	{ id: 'selectLine', labelKey: 'shortcuts.cmd.selectLine', default: 'Ctrl+L' }
+];
+
+/** Atalhos fixos do app/editor (não personalizáveis) — só para o gravador de
+ *  atalhos avisar conflito de verdade. Mantenha em sincronia com o keymap do
+ *  MarkdownView e com o handleKeydown de +page.svelte. */
+export const FIXED_SHORTCUTS: { keys: string; labelKey: string }[] = [
+	{ keys: 'Ctrl+B', labelKey: 'shortcuts.fixed.bold' },
+	{ keys: 'Ctrl+I', labelKey: 'shortcuts.fixed.italic' },
+	{ keys: 'Ctrl+K', labelKey: 'shortcuts.fixed.link' },
+	...Array.from({ length: 9 }, (_, i) => ({ keys: `Ctrl+${i + 1}`, labelKey: 'shortcuts.fixed.tabNumber' })),
+	{ keys: 'Ctrl+Backspace', labelKey: 'shortcuts.fixed.deleteWord' },
+	{ keys: 'Ctrl+Delete', labelKey: 'shortcuts.fixed.deleteWord' },
+	{ keys: 'Ctrl+Z', labelKey: 'shortcuts.fixed.undoRedo' },
+	{ keys: 'Ctrl+Y', labelKey: 'shortcuts.fixed.undoRedo' },
+	{ keys: 'Ctrl+Shift+Z', labelKey: 'shortcuts.fixed.undoRedo' },
+	{ keys: 'Ctrl+A', labelKey: 'shortcuts.fixed.clipboard' },
+	{ keys: 'Ctrl+C', labelKey: 'shortcuts.fixed.clipboard' },
+	{ keys: 'Ctrl+V', labelKey: 'shortcuts.fixed.clipboard' },
+	{ keys: 'Ctrl+X', labelKey: 'shortcuts.fixed.clipboard' },
+	{ keys: 'Alt+ArrowUp', labelKey: 'shortcuts.fixed.moveLine' },
+	{ keys: 'Alt+ArrowDown', labelKey: 'shortcuts.fixed.moveLine' },
+	{ keys: 'Escape', labelKey: 'shortcuts.fixed.escape' }
 ];
 
 const DEFAULT_SHORTCUTS = Object.fromEntries(SHORTCUT_DEFS.map((d) => [d.id, d.default])) as Record<

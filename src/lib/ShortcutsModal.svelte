@@ -4,6 +4,7 @@
 	import {
 		shortcuts,
 		SHORTCUT_DEFS,
+		FIXED_SHORTCUTS,
 		persistShortcuts,
 		resetShortcuts,
 		resetShortcut,
@@ -31,7 +32,9 @@
 	function conflictFor(id: CommandId): string | null {
 		const value = shortcuts[id];
 		const other = SHORTCUT_DEFS.find((d) => d.id !== id && shortcuts[d.id] === value);
-		return other ? t(other.labelKey) : null;
+		if (other) return t(other.labelKey);
+		const fixed = FIXED_SHORTCUTS.find((f) => f.keys === value);
+		return fixed ? t(fixed.labelKey) : null;
 	}
 
 	/** Captura globalmente enquanto grava, para pegar a combinação mesmo que

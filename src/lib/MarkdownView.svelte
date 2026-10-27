@@ -2,15 +2,34 @@
 	import { untrack } from 'svelte';
 	import { convertFileSrc } from '@tauri-apps/api/core';
 	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { EditorView, Decoration, WidgetType, keymap, BlockType } from '@codemirror/view';
+	import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+	import contentCopyIcon from '@material-design-icons/svg/outlined/content_copy.svg?raw';
+	import checkIcon from '@material-design-icons/svg/outlined/check.svg?raw';
+	import { EditorView, Decoration, WidgetType, keymap, BlockType, drawSelection } from '@codemirror/view';
 	import type { DecorationSet } from '@codemirror/view';
-	import { EditorState, StateField, StateEffect, Compartment, EditorSelection, CharCategory, RangeSet } from '@codemirror/state';
-	import type { EditorState as EditorStateType, Line, Range } from '@codemirror/state';
+	import { EditorState, StateField, StateEffect, Compartment, EditorSelection, CharCategory, RangeSet, Prec } from '@codemirror/state';
+	import type { EditorState as EditorStateType, Line, Range, SelectionRange } from '@codemirror/state';
 	import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
 	import { GFM } from '@lezer/markdown';
 	import { syntaxTree, syntaxHighlighting } from '@codemirror/language';
 	import type { SyntaxNode } from '@lezer/common';
-	import { defaultKeymap, history, historyKeymap, indentWithTab, redo, cursorGroupForwardWin, selectGroupForwardWin } from '@codemirror/commands';
+	import {
+		defaultKeymap,
+		history,
+		historyKeymap,
+		indentWithTab,
+		redo,
+		cursorGroupForwardWin,
+		selectGroupForwardWin,
+		undoSelection,
+		addCursorAbove,
+		addCursorBelow,
+		selectLine,
+		simplifySelection
+	} from '@codemirror/commands';
+	import { selectNextOccurrence, selectSelectionMatches, highlightSelectionMatches } from '@codemirror/search';
+	import { matchesShortcut } from './shortcuts.svelte';
+	import type { CommandId } from './shortcuts.svelte';
 	import { isExternalLink, resolveRelativePath } from './paths';
 	import { settings, effectiveFontFamily, effectiveFontSize, effectiveLineHeight, effectiveContentWidth } from './settings.svelte';
 	import { isDarkThemeActive } from './themes.svelte';
@@ -83,16 +102,91 @@
 		}
 	}
 
+	/** Marcador de lista com bolinha: o glifo muda conforme o nível de
+	 *  aninhamento (disco, círculo vazio, quadrado — ciclo de 3). */
+	const BULLET_GLYPHS = ['•', '◦', '▪'];
+
 	class BulletWidget extends WidgetType {
-		eq() {
-			return true;
+		glyph: string;
+		constructor(glyph: string) {
+			super();
+			this.glyph = glyph;
+		}
+		eq(other: BulletWidget) {
+			return other.glyph === this.glyph;
 		}
 		toDOM() {
 			const span = document.createElement('span');
 			span.className = 'cm-md-bullet';
-			span.textContent = '•';
+			span.textContent = this.glyph;
 			return span;
 		}
+	}
+
+	/** Marcador de lista ordenada aninhada (a., i.): só decoração do preview,
+	 *  o "1." continua no texto do documento. */
+	class OrderedMarkWidget extends WidgetType {
+		label: string;
+		constructor(label: string) {
+			super();
+			this.label = label;
+		}
+		eq(other: OrderedMarkWidget) {
+			return other.label === this.label;
+		}
+		toDOM() {
+			const span = document.createElement('span');
+			span.className = 'cm-md-list-mark';
+			span.textContent = this.label;
+			return span;
+		}
+	}
+
+	/** Nível de aninhamento do ListItem (0 = lista de topo), contado pelos
+	 *  BulletList/OrderedList ancestrais na árvore sintática. */
+	function listLevel(item: SyntaxNode): number {
+		let depth = 0;
+		for (let p = item.parent; p; p = p.parent) {
+			if (p.name === 'BulletList' || p.name === 'OrderedList') depth++;
+		}
+		return Math.max(0, depth - 1);
+	}
+
+	function toLetters(n: number): string {
+		let s = '';
+		while (n > 0) {
+			n--;
+			s = String.fromCharCode(97 + (n % 26)) + s;
+			n = Math.floor(n / 26);
+		}
+		return s;
+	}
+
+	function toRoman(n: number): string {
+		if (n < 1 || n >= 4000) return String(n);
+		const table: [number, string][] = [
+			[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+			[50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
+		];
+		let s = '';
+		for (const [v, r] of table) {
+			while (n >= v) {
+				s += r;
+				n -= v;
+			}
+		}
+		return s;
+	}
+
+	/** Número efetivo do item numa lista ordenada: o número do primeiro item
+	 *  mais a posição entre os irmãos (o markdown ignora os números digitados
+	 *  nos itens seguintes). */
+	function orderedNumber(item: SyntaxNode, state: EditorStateType): number {
+		const first = item.parent?.getChild('ListItem')?.getChild('ListMark');
+		const start = first ? parseInt(state.doc.sliceString(first.from, first.to), 10) : NaN;
+		let index = 0;
+		for (let s = item.prevSibling; s; s = s.prevSibling) if (s.name === 'ListItem') index++;
+		return (Number.isFinite(start) ? start : 1) + index;
 	}
 
 	class HrWidget extends WidgetType {
@@ -110,6 +204,102 @@
 			wrap.appendChild(hr);
 			return wrap;
 		}
+	}
+
+	/** Cerca (```) escondida fora da edição: bloco sem altura, só pra
+	 *  substituir a linha inteira. */
+	class FenceHiddenWidget extends WidgetType {
+		eq() {
+			return true;
+		}
+		get estimatedHeight() {
+			return 0;
+		}
+		toDOM() {
+			const div = document.createElement('div');
+			div.className = 'cm-md-fence-hidden';
+			return div;
+		}
+	}
+
+	async function copyText(text: string): Promise<boolean> {
+		try {
+			await writeText(text);
+			return true;
+		} catch {
+			try {
+				await navigator.clipboard.writeText(text);
+				return true;
+			} catch {
+				return false;
+			}
+		}
+	}
+
+	/** Botão "copiar" do bloco de código. Fica num wrapper de altura zero
+	 *  colado no topo do bloco (o botão é posicionado em absoluto), então
+	 *  não mexe na medição de altura do CodeMirror. ignoreEvent no padrão
+	 *  (true): o clique é tratado aqui, no próprio DOM. */
+	class CopyCodeWidget extends WidgetType {
+		text: string;
+		constructor(text: string) {
+			super();
+			this.text = text;
+		}
+		eq(other: CopyCodeWidget) {
+			return other.text === this.text;
+		}
+		get estimatedHeight() {
+			return 0;
+		}
+		toDOM() {
+			const wrap = document.createElement('div');
+			wrap.className = 'cm-md-code-btn-wrap';
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'cm-md-code-btn';
+			const icon = document.createElement('span');
+			icon.className = 'cm-md-code-btn-icon';
+			const setState = (done: boolean) => {
+				const label = t(done ? 'editor.copied' : 'editor.copyCode');
+				btn.setAttribute('aria-label', label);
+				btn.title = label;
+				icon.innerHTML = done ? checkIcon : contentCopyIcon;
+			};
+			setState(false);
+			btn.appendChild(icon);
+			// não rouba o foco nem a seleção do editor
+			btn.addEventListener('mousedown', (e) => e.preventDefault());
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			btn.addEventListener('click', async (e) => {
+				e.preventDefault();
+				if (!(await copyText(this.text))) return;
+				setState(true);
+				clearTimeout(timer);
+				timer = setTimeout(() => setState(false), 1000);
+			});
+			wrap.appendChild(btn);
+			return wrap;
+		}
+	}
+
+	/** Wrapper do botão "copiar" do bloco sob o ponteiro. O botão fica antes
+	 *  das linhas do bloco, então sobe pelos irmãos anteriores até achá-lo. */
+	function codeBlockWrap(el: Element | null): HTMLElement | null {
+		let s = (el?.closest('.cm-md-code-line, .cm-md-code-btn-wrap, .cm-md-fence-hidden') ?? null) as HTMLElement | null;
+		for (; s; s = s.previousElementSibling as HTMLElement | null) {
+			if (s.classList.contains('cm-md-code-btn-wrap')) return s;
+			if (!s.classList.contains('cm-md-code-line') && !s.classList.contains('cm-md-fence-hidden')) return null;
+		}
+		return null;
+	}
+
+	let hoveredCodeWrap: HTMLElement | null = null;
+	function setHoveredCodeWrap(wrap: HTMLElement | null) {
+		if (wrap === hoveredCodeWrap) return;
+		hoveredCodeWrap?.classList.remove('cm-md-code-hover');
+		wrap?.classList.add('cm-md-code-hover');
+		hoveredCodeWrap = wrap;
 	}
 
 	// ignoreEvent fica no padrão (true): o CodeMirror não vê eventos de dentro
@@ -458,9 +648,19 @@
 						const isOrdered = node.node.parent?.name === 'OrderedList';
 						const mark = node.node.getChild('ListMark');
 						if (mark) {
-							if (isOrdered) push(mark.from, mark.to, Decoration.mark({ class: 'cm-md-list-mark' }));
-							else {
-								push(mark.from, mark.to, Decoration.replace({ widget: new BulletWidget() }));
+							const level = listLevel(node.node) % 3;
+							if (isOrdered) {
+								const markLine = state.doc.lineAt(mark.from);
+								// Níveis 2 e 3 viram letra/romano só fora da linha em edição;
+								// com o cursor na linha o "1." cru reaparece.
+								if (level > 0 && !overlaps(state, markLine.from, markLine.to)) {
+									const n = orderedNumber(node.node, state);
+									const delim = state.doc.sliceString(mark.to - 1, mark.to);
+									const label = (level === 1 ? toLetters(n) : toRoman(n)) || String(n);
+									push(mark.from, mark.to, Decoration.replace({ widget: new OrderedMarkWidget(label + delim) }));
+								} else push(mark.from, mark.to, Decoration.mark({ class: 'cm-md-list-mark' }));
+							} else {
+								push(mark.from, mark.to, Decoration.replace({ widget: new BulletWidget(BULLET_GLYPHS[level]) }));
 								// bullet + espaço como átomo: o caret não para entre os dois
 								const end = state.doc.sliceString(mark.to, mark.to + 1) === ' ' ? mark.to + 1 : mark.to;
 								if (end > mark.from + 1) atoms.push(atomMark.range(mark.from, end));
@@ -478,17 +678,26 @@
 						break;
 					}
 					case 'Blockquote': {
-						// O "> " de cada linha fica sempre visível de propósito (sem
-						// Decoration.replace escondendo nada, sem padding na linha): as
-						// duas coisas mexem na métrica que o CodeMirror usa pra mapear
-						// clique/Home/End em linha com quebra visual, e a imprecisão daí
-						// é pior que a sintaxe aparecendo. Só a cor do texto marca a
-						// citação.
+						// Sem padding/margem na linha (mexem na métrica que o CodeMirror
+						// usa pra mapear clique/Home/End em linha com quebra visual): a
+						// barra é um `::before` fora da coluna de texto. O "> " some
+						// (replace inline, mesmo padrão dos "# " dos títulos) nas linhas
+						// sem cursor; na linha com cursor/seleção aparece cru e discreto.
+						let depth = 0;
+						for (let p: SyntaxNode | null = node.node; p; p = p.parent) if (p.name === 'Blockquote') depth++;
+						const cls = `cm-md-quote-line cm-md-quote-d${Math.min(depth, 3)}`;
 						const first = state.doc.lineAt(node.from).number;
 						const last = state.doc.lineAt(node.to).number;
 						for (let n = first; n <= last; n++) {
 							const l = state.doc.line(n);
-							push(l.from, l.from, Decoration.line({ class: 'cm-md-quote-line' }));
+							push(l.from, l.from, Decoration.line({ class: cls }));
+						}
+						for (const m of node.node.getChildren('QuoteMark')) {
+							const l = state.doc.lineAt(m.from);
+							let end = m.to;
+							if (state.doc.sliceString(end, end + 1) === ' ') end += 1;
+							if (overlaps(state, l.from, l.to)) markDiscreet(m.from, m.to);
+							else hide(m.from, end);
 						}
 						break;
 					}
@@ -501,15 +710,37 @@
 					case 'FencedCode': {
 						const firstLine = state.doc.lineAt(node.from);
 						const lastLine = state.doc.lineAt(node.to);
-						// A cerca (```) fica sempre visível e as linhas não têm padding
-						// — as duas coisas mexem na métrica que o CodeMirror usa pra
-						// mapear clique/Home/End em linha com quebra visual. Só o fundo
-						// marca a caixa.
-						for (let n = firstLine.number; n <= lastLine.number; n++) {
+						// As linhas não têm padding — isso mexe na métrica que o
+						// CodeMirror usa pra mapear clique/Home/End em linha com quebra
+						// visual. Só o fundo marca a caixa.
+						const marks = node.node.getChildren('CodeMark');
+						const hasClose = marks.length >= 2 && state.doc.lineAt(marks[marks.length - 1].from).number > firstLine.number;
+						const lastContent = hasClose ? lastLine.number - 1 : lastLine.number;
+						// Cercas só somem com o cursor fora do bloco, com conteúdo entre
+						// elas (bloco vazio ficaria sem altura e sem como editar) e sem
+						// prefixo de citação/lista na linha (> , - ) — esses ficam visíveis.
+						const bare = (l: Line, markFrom: number) => /^\s*$/.test(state.doc.sliceString(l.from, markFrom));
+						const away = !overlaps(state, node.from, node.to);
+						const hasContent = lastContent > firstLine.number;
+						const hideOpen = away && hasContent && marks.length > 0 && bare(firstLine, marks[0].from);
+						const hideClose = away && hasContent && hasClose && bare(lastLine, marks[marks.length - 1].from);
+						if (hideOpen) push(firstLine.from, firstLine.to, Decoration.replace({ widget: new FenceHiddenWidget(), block: true }));
+						if (hideClose) push(lastLine.from, lastLine.to, Decoration.replace({ widget: new FenceHiddenWidget(), block: true }));
+						const firstVis = hideOpen ? firstLine.number + 1 : firstLine.number;
+						const lastVis = hideClose ? lastLine.number - 1 : lastLine.number;
+						for (let n = firstVis; n <= lastVis; n++) {
 							push(state.doc.line(n).from, state.doc.line(n).from, Decoration.line({ class: 'cm-md-code-line' }));
 						}
-						push(firstLine.from, firstLine.from, Decoration.line({ class: 'cm-md-code-first' }));
-						push(lastLine.from, lastLine.from, Decoration.line({ class: 'cm-md-code-last' }));
+						push(state.doc.line(firstVis).from, state.doc.line(firstVis).from, Decoration.line({ class: 'cm-md-code-first' }));
+						push(state.doc.line(lastVis).from, state.doc.line(lastVis).from, Decoration.line({ class: 'cm-md-code-last' }));
+						// Conteúdo do bloco (sem cercas nem info-string): os CodeText
+						// já trazem as quebras de linha entre si.
+						const code = node.node
+							.getChildren('CodeText')
+							.map((c) => state.doc.sliceString(c.from, c.to))
+							.join('')
+							.replace(/\n+$/, '');
+						push(firstLine.from, firstLine.from, Decoration.widget({ widget: new CopyCodeWidget(code), block: true, side: -1 }));
 						break;
 					}
 					case 'Table': {
@@ -820,68 +1051,92 @@
 	}
 
 	/** Ctrl+Backspace/Ctrl+Delete sem desbalancear ** / * / ~~ / ` . */
+	function mdDeleteWordChanges(
+		state: EditorStateType,
+		head: number,
+		forward: boolean
+	): { from: number; to: number }[] | null {
+		const line = state.doc.lineAt(head);
+		if (head === (forward ? line.to : line.from)) return null; // junção de linhas: comando padrão
+		const marks = inlineMarks(state, line);
+		const target = wordTarget(state, head, forward, marks, line);
+		let from = Math.min(head, target);
+		let to = Math.max(head, target);
+		if (from === to) return null;
+		// nó cujo conteúdo inteiro cai no intervalo: apaga o nó todo, marcadores incluídos
+		const byNode = new Map<string, MdMark[]>();
+		for (const m of marks) {
+			const k = `${m.pFrom}:${m.pTo}`;
+			byNode.set(k, [...(byNode.get(k) ?? []), m]);
+		}
+		const emptied = new Set<string>();
+		// Repete até estabilizar: esvaziar um nó interno (***x***) amplia o
+		// intervalo e pode esvaziar o externo também.
+		for (let grew = true; grew; ) {
+			grew = false;
+			for (const [k, ms] of byNode) {
+				if (ms.length < 2 || emptied.has(k)) continue;
+				const cFrom = ms[0].to;
+				const cTo = ms[ms.length - 1].from;
+				if (from <= cFrom && to >= cTo && (from < cTo || to > cFrom)) {
+					emptied.add(k);
+					from = Math.min(from, ms[0].pFrom);
+					to = Math.max(to, ms[0].pTo);
+					grew = true;
+				}
+			}
+		}
+		// marcadores de nós que continuam existindo nunca são apagados
+		const keep = marks.filter((m) => !emptied.has(`${m.pFrom}:${m.pTo}`) && m.from < to && m.to > from);
+		// Ctrl+Backspace antes de um fechamento: tira o espaço que ficaria colado nele (**a b|** -> **a**)
+		if (!forward) {
+			const closing = marks.some(
+				(m) =>
+					m.from > m.pFrom &&
+					!emptied.has(`${m.pFrom}:${m.pTo}`) &&
+					(m.from === to || (m.to === to && m.from >= from))
+			);
+			if (closing) while (from > line.from && /\s/.test(state.sliceDoc(from - 1, from))) from--;
+		}
+		const changes: { from: number; to: number }[] = [];
+		let cur = from;
+		for (const m of keep.sort((a, b) => a.from - b.from)) {
+			if (m.from > cur) changes.push({ from: cur, to: m.from });
+			cur = Math.max(cur, m.to);
+		}
+		if (cur < to) changes.push({ from: cur, to });
+		return changes.length ? changes : null;
+	}
+
+	/** Com vários cursores cada um é tratado isoladamente, numa única
+	 *  transação (um passo de undo). Cursor sem alvo próprio (início/fim de
+	 *  linha, fim do documento) apaga um caractere, como o comando padrão. */
 	function mdDeleteWord(forward: boolean) {
 		return (v: EditorView) => {
 			const { state } = v;
-			if (state.readOnly || state.selection.ranges.length > 1 || !state.selection.main.empty) return false;
-			const head = state.selection.main.head;
-			const line = state.doc.lineAt(head);
-			if (head === (forward ? line.to : line.from)) return false; // junção de linhas: comando padrão
-			const marks = inlineMarks(state, line);
-			const target = wordTarget(state, head, forward, marks, line);
-			let from = Math.min(head, target);
-			let to = Math.max(head, target);
-			if (from === to) return false;
-			// nó cujo conteúdo inteiro cai no intervalo: apaga o nó todo, marcadores incluídos
-			const byNode = new Map<string, MdMark[]>();
-			for (const m of marks) {
-				const k = `${m.pFrom}:${m.pTo}`;
-				byNode.set(k, [...(byNode.get(k) ?? []), m]);
+			const ranges = state.selection.ranges;
+			if (state.readOnly || (ranges.length === 1 && !ranges[0].empty)) return false;
+			const plan = new Map<SelectionRange, { from: number; to: number }[]>();
+			for (const r of ranges) {
+				if (!r.empty) continue;
+				const changes = mdDeleteWordChanges(state, r.head, forward);
+				if (changes) plan.set(r, changes);
 			}
-			const emptied = new Set<string>();
-			// Repete até estabilizar: esvaziar um nó interno (***x***) amplia o
-			// intervalo e pode esvaziar o externo também.
-			for (let grew = true; grew; ) {
-				grew = false;
-				for (const [k, ms] of byNode) {
-					if (ms.length < 2 || emptied.has(k)) continue;
-					const cFrom = ms[0].to;
-					const cTo = ms[ms.length - 1].from;
-					if (from <= cFrom && to >= cTo && (from < cTo || to > cFrom)) {
-						emptied.add(k);
-						from = Math.min(from, ms[0].pFrom);
-						to = Math.max(to, ms[0].pTo);
-						grew = true;
-					}
-				}
-			}
-			// marcadores de nós que continuam existindo nunca são apagados
-			const keep = marks.filter((m) => !emptied.has(`${m.pFrom}:${m.pTo}`) && m.from < to && m.to > from);
-			// Ctrl+Backspace antes de um fechamento: tira o espaço que ficaria colado nele (**a b|** -> **a**)
-			if (!forward) {
-				const closing = marks.some(
-					(m) =>
-						m.from > m.pFrom &&
-						!emptied.has(`${m.pFrom}:${m.pTo}`) &&
-						(m.from === to || (m.to === to && m.from >= from))
-				);
-				if (closing) while (from > line.from && /\s/.test(state.sliceDoc(from - 1, from))) from--;
-			}
-			const changes: { from: number; to: number }[] = [];
-			let cur = from;
-			for (const m of keep.sort((a, b) => a.from - b.from)) {
-				if (m.from > cur) changes.push({ from: cur, to: m.from });
-				cur = Math.max(cur, m.to);
-			}
-			if (cur < to) changes.push({ from: cur, to });
-			if (!changes.length) return false;
-			const cs = state.changes(changes);
-			v.dispatch({
-				changes: cs,
-				selection: { anchor: cs.mapPos(head, -1) },
-				scrollIntoView: true,
-				userEvent: forward ? 'delete.forward' : 'delete.backward'
-			});
+			if (!plan.size) return false; // nada a tratar: comando padrão
+			v.dispatch(
+				state.changeByRange((r) => {
+					const changes =
+						plan.get(r) ??
+						(!r.empty
+							? [{ from: r.from, to: r.to }]
+							: forward
+								? [{ from: r.head, to: Math.min(state.doc.length, r.head + 1) }]
+								: [{ from: Math.max(0, r.head - 1), to: r.head }]);
+					const cs = state.changes(changes);
+					return { changes: cs, range: EditorSelection.cursor(cs.mapPos(r.head, -1)) };
+				}),
+				{ scrollIntoView: true, userEvent: forward ? 'delete.forward' : 'delete.backward' }
+			);
 			return true;
 		};
 	}
@@ -942,36 +1197,49 @@
 
 	/** Enter numa linha da tabela cria uma linha vazia abaixo (sem partir a
 	 *  linha); Enter numa linha vazia sai da tabela. */
-	function tableEnter(v: EditorView): boolean {
-		const { state } = v;
-		if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
-		const head = state.selection.main.head;
+	function tableEnterAt(
+		state: EditorStateType,
+		head: number
+	): { change: { from: number; to?: number; insert: string }; anchor: number } | null {
 		const line = state.doc.lineAt(head);
 		let n: SyntaxNode | null = syntaxTree(state).resolveInner(line.to, -1);
 		while (n && n.name !== 'TableRow' && n.name !== 'TableHeader' && n.name !== 'Table') n = n.parent;
-		if (!n || n.name !== 'TableRow' || !n.parent) return false; // cabeçalho/delimitador: Enter normal
-		if (head < n.from) return false; // caret no prefixo ("> ", recuo)
+		if (!n || n.name !== 'TableRow' || !n.parent) return null; // cabeçalho/delimitador: Enter normal
+		if (head < n.from) return null; // caret no prefixo ("> ", recuo)
 		const header = n.parent.getChild('TableHeader');
-		if (!header) return false;
+		if (!header) return null;
 		const cols = rowSlots(header).length;
 		const prefix = line.text.slice(0, Math.max(0, n.from - line.from));
 		if (/^\s*\|?(\s*\|)*\s*$/.test(line.text.slice(prefix.length))) {
 			const insert = prefix.trimEnd() + '\n' + prefix; // linha em branco encerra a tabela; caret na linha seguinte
-			v.dispatch({
-				changes: { from: line.from, to: line.to, insert },
-				selection: { anchor: line.from + insert.length },
-				userEvent: 'input',
-				scrollIntoView: true
-			});
-			return true;
+			return { change: { from: line.from, to: line.to, insert }, anchor: line.from + insert.length };
 		}
 		const row = '\n' + prefix + '|' + '  |'.repeat(cols);
-		v.dispatch({
-			changes: { from: line.to, insert: row },
-			selection: { anchor: line.to + 1 + prefix.length + 2 },
-			userEvent: 'input',
-			scrollIntoView: true
-		});
+		return { change: { from: line.to, insert: row }, anchor: line.to + 1 + prefix.length + 2 };
+	}
+
+	/** Com vários cursores, cada um é tratado isoladamente numa única transação:
+	 *  os que estão numa linha de tabela seguem a regra acima; os demais
+	 *  recebem uma quebra de linha simples (mantendo o recuo da linha). */
+	function tableEnter(v: EditorView): boolean {
+		const { state } = v;
+		const plan = new Map<SelectionRange, NonNullable<ReturnType<typeof tableEnterAt>>>();
+		for (const r of state.selection.ranges) {
+			if (!r.empty) continue;
+			const hit = tableEnterAt(state, r.head);
+			if (hit) plan.set(r, hit);
+		}
+		if (!plan.size) return false; // nenhum cursor em linha de tabela: Enter normal
+		v.dispatch(
+			state.changeByRange((r) => {
+				const hit = plan.get(r);
+				if (hit) return { changes: hit.change, range: EditorSelection.cursor(hit.anchor) };
+				const indent = /^\s*/.exec(state.doc.lineAt(r.from).text)![0];
+				const insert = '\n' + indent;
+				return { changes: { from: r.from, to: r.to, insert }, range: EditorSelection.cursor(r.from + insert.length) };
+			}),
+			{ userEvent: 'input', scrollIntoView: true }
+		);
 		return true;
 	}
 
@@ -998,9 +1266,57 @@
 			},
 			'.cm-line': { padding: '0' },
 			'.cm-scroller': { fontFamily: 'inherit', lineHeight: String(effectiveLineHeight()) },
-			'&.cm-focused': { outline: 'none' }
+			'&.cm-focused': { outline: 'none' },
+			// Cursores e seleções desenhados pelo drawSelection — só tokens do tema.
+			// !important porque o baseTheme do CodeMirror usa seletores mais específicos (claro/escuro).
+			'.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--text)' },
+			'.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+				backgroundColor: 'color-mix(in srgb, var(--accent) 30%, transparent) !important'
+			},
+			'.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--accent) 18%, transparent)' },
+			'.cm-searchMatch': {
+				backgroundColor: 'color-mix(in srgb, var(--accent) 22%, transparent)',
+				outline: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)'
+			},
+			'.cm-searchMatch.cm-searchMatch-selected': {
+				backgroundColor: 'color-mix(in srgb, var(--accent) 45%, transparent)'
+			}
 		});
 	}
+
+	/** Palavra para o Ctrl+D: letras e números Unicode (ação, João) já contam
+	 *  como palavra no categorizador do CodeMirror; aqui entram também as marcas
+	 *  combinantes (acento decomposto, NFD — comum em arquivos vindos do macOS). */
+	const COMBINING_MARKS = Array.from({ length: 0x70 }, (_, i) => String.fromCharCode(0x300 + i)).join('');
+	const wordCharsData = EditorState.languageData.of(() => [{ wordChars: COMBINING_MARKS }]);
+
+	/** Comandos de multi-cursor, ligados aos atalhos personalizáveis. */
+	const EDITOR_COMMANDS: Partial<Record<CommandId, (v: EditorView) => boolean>> = {
+		selectNextOccurrence,
+		selectAllOccurrences: selectSelectionMatches,
+		undoSelection,
+		addCursorAbove,
+		addCursorBelow,
+		selectLine
+	};
+
+	/** Lê o atalho vigente (matchesShortcut) a cada tecla, então a
+	 *  personalização vale sem recriar o editor. Prec.high: precisa vencer o
+	 *  defaultKeymap (ex.: Ctrl+L) e o handler global de +page.svelte. */
+	const editorShortcuts = Prec.high(
+		EditorView.domEventHandlers({
+			keydown(e, v) {
+				if (e.isComposing) return false;
+				for (const id of Object.keys(EDITOR_COMMANDS) as CommandId[]) {
+					if (matchesShortcut(e, id) && EDITOR_COMMANDS[id]!(v)) {
+						e.preventDefault();
+						return true;
+					}
+				}
+				return false;
+			}
+		})
+	);
 
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	function scheduleSave() {
@@ -1057,6 +1373,13 @@
 				doc,
 				extensions: [
 					history(),
+					EditorState.allowMultipleSelections.of(true),
+					drawSelection(),
+					highlightSelectionMatches({ minSelectionLength: 2 }),
+					wordCharsData,
+					editorShortcuts,
+					// Alt+clique adiciona cursor; Ctrl+clique continua sendo "editar o link".
+					EditorView.clickAddsSelectionRange.of((e) => e.altKey),
 					// Keymap único e ordenado: com addKeymap: false o markdown não
 					// registra o próprio (em Prec.high), então o Enter da tabela vence.
 					keymap.of([
@@ -1071,6 +1394,8 @@
 						{ win: 'Mod-Backspace', linux: 'Mod-Backspace', run: mdDeleteWord(false) },
 						{ win: 'Mod-Delete', linux: 'Mod-Delete', run: mdDeleteWord(true) },
 						{ win: 'Ctrl-Shift-z', run: redo, preventDefault: true },
+						// Esc só interfere com vários cursores (volta a um); com um só, segue o padrão.
+						{ key: 'Escape', run: (v) => v.state.selection.ranges.length > 1 && simplifySelection(v) },
 						...markdownKeymap,
 						indentWithTab,
 						...defaultKeymap,
@@ -1087,7 +1412,15 @@
 					}),
 					EditorView.domEventObservers({
 						mousedown(e, v) {
-							if (e.button === 0) armPointerFreeze(v);
+							// o botão "copiar" do bloco de código não é gesto de seleção
+							if (e.button === 0 && !(e.target instanceof Element && e.target.closest('.cm-md-code-btn'))) armPointerFreeze(v);
+						},
+						// botão "copiar" do bloco de código só aparece com o ponteiro sobre o bloco
+						mouseover(e) {
+							setHoveredCodeWrap(codeBlockWrap(e.target instanceof Element ? e.target : null));
+						},
+						mouseleave() {
+							setHoveredCodeWrap(null);
 						}
 					}),
 					EditorView.domEventHandlers({ mousedown: linkClickHandler(basePath) })
@@ -1353,12 +1686,24 @@
 	:global(.cm-md-quote-line::before) {
 		content: '';
 		position: absolute;
-		left: 0;
+		left: -12px;
 		top: 0;
 		bottom: 0;
 		width: 3px;
 		background: var(--border);
 		pointer-events: none;
+	}
+
+	/* Aninhamento: uma barra por nível, copiadas pra esquerda via box-shadow
+	 * (a mais interna fica junto do texto). O .cm-content tem 40px de padding. */
+	:global(.cm-md-quote-d2::before) {
+		box-shadow: -8px 0 0 var(--border);
+	}
+
+	:global(.cm-md-quote-d3::before) {
+		box-shadow:
+			-8px 0 0 var(--border),
+			-16px 0 0 var(--border);
 	}
 
 	/* Sem font-size diferente aqui de propósito: uma linha com tamanho de
@@ -1380,6 +1725,68 @@
 		border-left: 1px solid var(--border);
 		border-right: 1px solid var(--border);
 		pointer-events: none;
+	}
+
+	/* Cerca escondida: bloco sem altura (não pode ter padding/margem). */
+	:global(.cm-md-fence-hidden) {
+		height: 0;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+	}
+
+	/* Wrapper do botão "copiar": altura zero, o botão flutua no canto
+	 * superior direito do bloco (ghost, igual aos outros botões do app). */
+	:global(.cm-md-code-btn-wrap) {
+		position: relative;
+		height: 0;
+		margin: 0;
+		padding: 0;
+		z-index: 2;
+	}
+
+	:global(.cm-md-code-btn) {
+		position: absolute;
+		top: 6px;
+		right: 8px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 4px;
+		border: none;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--text-muted);
+		cursor: pointer;
+		opacity: 0;
+		transition: opacity 0.12s;
+	}
+
+	:global(.cm-md-code-hover .cm-md-code-btn),
+	:global(.cm-md-code-btn:focus-visible) {
+		opacity: 1;
+	}
+
+	:global(.cm-md-code-btn:hover) {
+		background: var(--hover);
+		color: var(--text);
+	}
+
+	:global(.cm-md-code-btn:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 1px;
+	}
+
+	:global(.cm-md-code-btn-icon) {
+		display: inline-flex;
+		width: 14px;
+		height: 14px;
+	}
+
+	:global(.cm-md-code-btn-icon svg) {
+		width: 100%;
+		height: 100%;
+		fill: currentColor;
 	}
 
 	:global(.cm-md-code-first::before) {
