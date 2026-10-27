@@ -11,3 +11,6 @@ vite.config.ts.timestamp-*
 
 # Pasta de teste usada durante o desenvolvimento, não faz parte do app.
 /exemplo
+
+# Protótipo nativo (Rust/GPUI)
+/prototype/target
