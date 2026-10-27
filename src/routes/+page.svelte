@@ -86,7 +86,21 @@
 	// os dois por caminho — trocar de aba não deve resetar o zoom de nenhuma.
 	type ImageViewHandle = { zoomIn: () => void; zoomOut: () => void; zoomReset: () => void };
 	let imageViewRefs = $state<Record<string, ImageViewHandle | null>>({});
+	// Handle por aba do editor markdown (flush do autosave ao fechar aba/janela).
+	type MarkdownViewHandle = { flushSave: () => Promise<void>; getText: () => string };
+	let markdownViewRefs = $state<Record<string, MarkdownViewHandle | null>>({});
 	let imageZoomPercent = $state<Record<string, number>>({});
+
+	/** Grava as edições pendentes de todas as abas markdown abertas. Nunca
+	 *  rejeita: falha de uma aba é registrada e não trava as demais nem o
+	 *  fechamento da janela. */
+	async function flushAllTabs(): Promise<void> {
+		await Promise.all(
+			Object.values(markdownViewRefs).map((h) =>
+				h?.flushSave().catch((e) => console.error('Falha ao gravar aba:', e))
+			)
+		);
+	}
 	let docStats = $state<DocStats | null>(null);
 
 	let activeTab = $derived(activeTabIndex !== null ? tabs[activeTabIndex] : null);
@@ -180,6 +194,13 @@
 	async function closeTab(index: number) {
 		const tab = tabs[index];
 		if (!tab) return;
+		// Grava a última edição (debounce de 500 ms) antes de a aba sumir;
+		// também atualiza tab.content, usado na checagem de "sem título" abaixo.
+		try {
+			await markdownViewRefs[tab.id]?.flushSave();
+		} catch (e) {
+			console.error('Falha ao gravar aba:', e);
+		}
 		if (tab.untitled && tab.content.trim() !== '') {
 			const choice = await message(t('tabs.unsavedMessage'), {
 				title: t('tabs.unsavedTitle'),
@@ -204,6 +225,7 @@
 		}
 		if (closedTab) {
 			delete imageViewRefs[closedTab.id];
+			delete markdownViewRefs[closedTab.id];
 			delete imageZoomPercent[closedTab.id];
 		}
 		if (closedTab?.untitled) persistScratchSnapshot();
@@ -233,7 +255,8 @@
 	async function tearOffTab(index: number) {
 		const tab = tabs[index];
 		if (!tab || !rootDir || tab.untitled) return;
-		closeTab(index);
+		// Aguarda o flush: a janela nova lê o arquivo do disco ao abrir.
+		await closeTab(index);
 
 		const label = `tab-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 		const url = `/?root=${encodeURIComponent(rootDir)}&file=${encodeURIComponent(tab.path)}`;
@@ -602,6 +625,22 @@
 		})();
 	});
 
+	// Reforço leve (não bloqueia): fechamentos que não passam pelo botão da
+	// barra de título (Alt+F4, etc.) ainda disparam a gravação pendente.
+	$effect(() => {
+		if (isPrintMode) return;
+		const onHide = () => {
+			if (document.visibilityState === 'hidden') void flushAllTabs();
+		};
+		const onUnload = () => void flushAllTabs();
+		document.addEventListener('visibilitychange', onHide);
+		window.addEventListener('beforeunload', onUnload);
+		return () => {
+			document.removeEventListener('visibilitychange', onHide);
+			window.removeEventListener('beforeunload', onUnload);
+		};
+	});
+
 	$effect(() => {
 		if (!isPrintMode) return;
 		const html = consumePrintPayload();
@@ -685,7 +724,7 @@
 		>
 			<Icon name="more-horiz" size={18} />
 		</button>
-		<WindowControls />
+		<WindowControls onBeforeClose={flushAllTabs} />
 	</div>
 
 	<div class="app-body">
@@ -754,6 +793,7 @@
 						{#if tab.kind === 'markdown'}
 							<MarkdownView
 								path={tab.path}
+								bind:this={markdownViewRefs[tab.id]}
 								content={tab.content}
 								zoom={tab.zoom}
 								active={isActive}

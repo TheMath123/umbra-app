@@ -3,7 +3,20 @@
 	import Icon from './Icon.svelte';
 	import { t } from './i18n.svelte';
 
+	/** Chamado antes de fechar a janela (ex.: gravar edições pendentes). Se
+	 *  falhar, a janela fecha mesmo assim. */
+	let { onBeforeClose }: { onBeforeClose?: () => Promise<void> | void } = $props();
+
 	const win = getCurrentWindow();
+
+	async function closeWindow() {
+		try {
+			await onBeforeClose?.();
+		} catch (e) {
+			console.error('Falha ao gravar antes de fechar:', e);
+		}
+		await win.close();
+	}
 
 	let maximized = $state(false);
 
@@ -29,7 +42,7 @@
 	>
 		<Icon name={maximized ? 'filter-none' : 'crop-square'} size={14} />
 	</button>
-	<button class="close" onclick={() => win.close()} title={t('window.close')} aria-label={t('window.close')}>
+	<button class="close" onclick={closeWindow} title={t('window.close')} aria-label={t('window.close')}>
 		<Icon name="close" size={14} />
 	</button>
 </div>

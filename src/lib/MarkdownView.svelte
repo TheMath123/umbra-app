@@ -36,6 +36,8 @@
 	import { codeLanguages, highlightStyleFor } from './codeSyntax';
 	import { t } from './i18n.svelte';
 	import type { DocStats } from './types';
+	import { detectEol, applyEol } from './eol';
+	import type { Eol } from './eol';
 
 	let {
 		path,
@@ -1319,19 +1321,44 @@
 	);
 
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
+	// Há edição ainda não gravada (autosave agendado ou em andamento).
+	let savePending = false;
+	// EOL do arquivo ao abrir: o CodeMirror normaliza tudo para "\n", então
+	// reaplicamos o formato original na hora de gravar (ver eol.ts).
+	let eol: Eol = 'lf';
+
+	async function runSave() {
+		if (!view) return;
+		savePending = false;
+		const hadFocus = view.hasFocus;
+		saving = true;
+		try {
+			await onSave(applyEol(view.state.doc.toString(), eol));
+		} catch (e) {
+			console.error('Falha ao salvar:', e);
+		} finally {
+			saving = false;
+			if (hadFocus && view && !view.hasFocus) view.focus();
+		}
+	}
+
 	function scheduleSave() {
 		clearTimeout(saveTimer);
-		saveTimer = setTimeout(async () => {
-			if (!view) return;
-			const hadFocus = view.hasFocus;
-			saving = true;
-			try {
-				await onSave(view.state.doc.toString());
-			} finally {
-				saving = false;
-				if (hadFocus && view && !view.hasFocus) view.focus();
-			}
-		}, 500);
+		savePending = true;
+		saveTimer = setTimeout(runSave, 500);
+	}
+
+	/** Grava agora se houver edição pendente; resolve quando o onSave terminou.
+	 *  Usado ao fechar aba/janela, para não perder o que está no debounce. */
+	export async function flushSave(): Promise<void> {
+		clearTimeout(saveTimer);
+		if (!savePending) return;
+		await runSave();
+	}
+
+	/** Texto atual do editor (quebras normalizadas em "\n"). */
+	export function getText(): string {
+		return view ? view.state.doc.toString() : content;
 	}
 
 	function computeStats(state: EditorStateType): DocStats {
@@ -1356,6 +1383,13 @@
 
 	function destroyEditor() {
 		clearTimeout(saveTimer);
+		// Rede de segurança: se ainda há edição pendente (o fluxo normal já faz
+		// flushSave antes), grava o último texto antes de descartar o editor.
+		if (savePending && view) {
+			savePending = false;
+			const text = applyEol(view.state.doc.toString(), eol);
+			Promise.resolve(onSave(text)).catch((e) => console.error('Falha ao salvar:', e));
+		}
 		cancelAnimationFrame(statsRaf);
 		clearTimeout(refreshTimer);
 		releasePointer?.();
@@ -1367,6 +1401,7 @@
 	function createEditor(doc: string, basePath: string) {
 		destroyEditor();
 		if (!editorHost) return;
+		eol = detectEol(doc);
 		view = new EditorView({
 			parent: editorHost,
 			state: EditorState.create({
