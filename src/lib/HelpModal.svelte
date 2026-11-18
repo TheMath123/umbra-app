@@ -25,6 +25,8 @@
 		{ keys: `${shortcuts.addCursorAbove} / ${shortcuts.addCursorBelow}`, desc: t('help.addCursorDesc') },
 		{ keys: shortcuts.selectLine, desc: t('help.selectLineDesc') },
 		{ keys: t('help.esc'), desc: t('help.escMultiDesc') },
+		{ keys: shortcuts.newTab, desc: t('help.newTabDesc') },
+		{ keys: shortcuts.newWindow, desc: t('help.newWindowDesc') },
 		{ keys: shortcuts.nextTab, desc: t('help.nextTabDesc') },
 		{ keys: shortcuts.prevTab, desc: t('help.prevTabDesc') },
 		{ keys: t('help.tabNumbers'), desc: t('help.tabNumbersDesc') },

@@ -15,7 +15,12 @@ export interface ScratchTab {
 
 const STORAGE_KEY = 'umbra.scratchTabs';
 
-export function loadScratchTabs(): ScratchTab[] {
+/** Ids que ESTA janela já possuiu (inclusive os fechados). Só eles são
+ *  regravados por ela: o que outras janelas guardaram fica intacto. */
+const ownedIds = new Set<string>();
+
+/** Lê tudo o que está guardado, sem reivindicar nada. */
+function readScratchTabs(): ScratchTab[] {
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
 		if (!raw) return [];
@@ -29,9 +34,19 @@ export function loadScratchTabs(): ScratchTab[] {
 	}
 }
 
+/** Chamada na restauração (janela principal): as abas lidas passam a ser
+ *  desta janela, então fechá-las as remove do armazenamento. */
+export function loadScratchTabs(): ScratchTab[] {
+	const all = readScratchTabs();
+	for (const t of all) ownedIds.add(t.id);
+	return all;
+}
+
 export function persistScratchTabs(tabs: ScratchTab[]) {
 	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(tabs));
+		for (const t of tabs) ownedIds.add(t.id);
+		const others = readScratchTabs().filter((t) => !ownedIds.has(t.id));
+		localStorage.setItem(STORAGE_KEY, JSON.stringify([...others, ...tabs]));
 	} catch {
 		// não é crítico persistir — a sessão atual continua funcionando.
 	}

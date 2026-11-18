@@ -11,7 +11,9 @@
 		onClose,
 		onReorder,
 		onTearOff,
-		onContextMenu
+		onContextMenu,
+		onNewTab,
+		newTabTitle
 	}: {
 		tabs: Tab[];
 		activeIndex: number | null;
@@ -20,6 +22,8 @@
 		onReorder: (from: number, to: number) => void;
 		onTearOff: (index: number) => void;
 		onContextMenu?: (index: number, e: MouseEvent) => void;
+		onNewTab: () => void;
+		newTabTitle: string;
 	} = $props();
 
 	/** "Sem título", "Sem título 2", ... — numerado só entre as abas ainda
@@ -106,6 +110,7 @@
 
 <svelte:window ondragover={onWindowDragOver} ondragleave={onWindowDragLeave} />
 
+<div class="tabbar-wrap" data-tauri-drag-region>
 <div
 	class="tabbar"
 	role="tablist"
@@ -151,17 +156,52 @@
 		</div>
 	{/each}
 </div>
+<button class="new-tab-btn" type="button" onclick={onNewTab} title={newTabTitle} aria-label={newTabTitle}>
+	<Icon name="add" size={16} />
+</button>
+</div>
 
 <style>
-	.tabbar {
+	/* Faixa inteira (abas + "+" + espaço vazio arrastável): leva o fundo e a
+	   borda inferior contínuos até o botão "...". */
+	.tabbar-wrap {
 		display: flex;
 		align-items: stretch;
 		flex: 1;
 		min-width: 0;
-		overflow-x: auto;
-		overflow-y: hidden;
 		border-bottom: 1px solid var(--border);
 		background: var(--surface);
+	}
+
+	.new-tab-btn {
+		flex-shrink: 0;
+		align-self: center;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border: none;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		padding: 4px;
+		margin: 0 6px;
+		border-radius: 4px;
+	}
+
+	.new-tab-btn:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+
+	.tabbar {
+		display: flex;
+		align-items: stretch;
+		/* Só o tamanho do conteúdo; encolhe e rola quando faltar espaço, e o
+		   "+" (flex-shrink: 0) continua visível logo depois. */
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow-x: auto;
+		overflow-y: hidden;
 		/* Scroll continua funcionando (roda do mouse, Ctrl+Tab) — só a barra
 		   visual some, ela só ocupava espaço sem ajudar em nada aqui. */
 		scrollbar-width: none;

@@ -8,6 +8,8 @@ export type CommandId =
 	| 'prevTab'
 	| 'closeTab'
 	| 'saveAs'
+	| 'newTab'
+	| 'newWindow'
 	// Comandos do editor (multi-cursor) — tratados dentro do CodeMirror, não no handler global.
 	| 'selectNextOccurrence'
 	| 'selectAllOccurrences'
@@ -30,6 +32,8 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
 	{ id: 'nextTab', labelKey: 'shortcuts.cmd.nextTab', default: 'Ctrl+Tab' },
 	{ id: 'prevTab', labelKey: 'shortcuts.cmd.prevTab', default: 'Ctrl+Shift+Tab' },
 	{ id: 'closeTab', labelKey: 'shortcuts.cmd.closeTab', default: 'Ctrl+W' },
+	{ id: 'newTab', labelKey: 'shortcuts.cmd.newTab', default: 'Ctrl+N' },
+	{ id: 'newWindow', labelKey: 'shortcuts.cmd.newWindow', default: 'Ctrl+Shift+N' },
 	{ id: 'saveAs', labelKey: 'shortcuts.cmd.saveAs', default: 'Ctrl+S' },
 	{ id: 'zoomIn', labelKey: 'shortcuts.cmd.zoomIn', default: 'Ctrl+=' },
 	{ id: 'zoomOut', labelKey: 'shortcuts.cmd.zoomOut', default: 'Ctrl+-' },

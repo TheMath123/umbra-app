@@ -21,7 +21,7 @@
 	import Icon from '$lib/Icon.svelte';
 	import { kindForPath, parentDir, baseName, joinPath } from '$lib/paths';
 	import { settings, persistSettings } from '$lib/settings.svelte';
-	import { matchesShortcut, recordingState } from '$lib/shortcuts.svelte';
+	import { matchesShortcut, recordingState, shortcuts } from '$lib/shortcuts.svelte';
 	import { findTheme, applyThemeOverride } from '$lib/themes.svelte';
 	import { navigateWithArrows } from '$lib/keyboardNav';
 	import { consumePrintPayload } from '$lib/exportRunner';
@@ -318,6 +318,22 @@
 		});
 	}
 
+	/** Janela nova com uma aba em branco (`?blank=1`): não restaura as abas sem
+	 *  título guardadas e não abre pasta/arquivo inicial. */
+	function openBlankWindow() {
+		const label = `blank-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+		const win = new WebviewWindow(label, {
+			url: '/?blank=1',
+			title: 'Umbra',
+			width: 1000,
+			height: 700,
+			decorations: false
+		});
+		win.once('tauri://error', (e) => {
+			error = t('app.openWindowFailed', { error: String(e.payload) });
+		});
+	}
+
 	function openContextMenu(node: DirNode | null, e: MouseEvent) {
 		e.preventDefault();
 		e.stopPropagation();
@@ -516,6 +532,17 @@
 			return;
 		}
 
+		if (matchesShortcut(e, 'newTab')) {
+			e.preventDefault();
+			newUntitledTab();
+			return;
+		}
+		if (matchesShortcut(e, 'newWindow')) {
+			e.preventDefault();
+			openBlankWindow();
+			return;
+		}
+
 		if (tabs.length === 0) return;
 
 		if (matchesShortcut(e, 'nextTab')) {
@@ -597,7 +624,15 @@
 			// ?root=&file= apontando pro arquivo dela — só a janela principal
 			// (sem esses parâmetros) restaura abas sem título / ganha uma em
 			// branco por padrão.
-			const isMainWindow = !queryRoot && !queryFile;
+			const isBlank = params.get('blank') === '1';
+			const isMainWindow = !queryRoot && !queryFile && !isBlank;
+
+			if (isBlank) {
+				// Janela "nova em branco": só uma aba sem título, nada restaurado.
+				newUntitledTab();
+				loading = false;
+				return;
+			}
 
 			const initial = queryRoot ?? (await invoke<string | null>('get_initial_dir'));
 			if (initial) {
@@ -701,20 +736,17 @@
 					<Icon name="folder" size={15} />
 				</button>
 			{/if}
-			{#if tabs.length > 0}
-				<TabBar
-					{tabs}
-					activeIndex={activeTabIndex}
-					onActivate={(i) => (activeTabIndex = i)}
-					onClose={closeTab}
-					onReorder={reorderTabs}
-					onTearOff={tearOffTab}
-					onContextMenu={openTabContextMenu}
-				/>
-			{/if}
-			<button class="icon-btn new-tab-btn" onclick={newUntitledTab} title={t('tabs.newUntitled')}>
-				<Icon name="add" size={16} />
-			</button>
+			<TabBar
+				{tabs}
+				activeIndex={activeTabIndex}
+				onActivate={(i) => (activeTabIndex = i)}
+				onClose={closeTab}
+				onReorder={reorderTabs}
+				onTearOff={tearOffTab}
+				onContextMenu={openTabContextMenu}
+				onNewTab={newUntitledTab}
+				newTabTitle={`${t('tabs.newUntitled')} (${shortcuts.newTab})`}
+			/>
 		</div>
 
 		<button
@@ -867,6 +899,7 @@
 		y={overflowMenu.y}
 		items={[
 			{ label: t('tabs.newUntitled'), icon: 'description', onClick: newUntitledTab },
+			{ label: t('app.newWindow'), icon: 'add', onClick: openBlankWindow },
 			{ label: t('app.openFolderNewWindow'), icon: 'folder', onClick: openFolderInNewWindow },
 			{ label: t('menu.export'), icon: 'download', onClick: () => (showExport = true) },
 			{ label: t('menu.theme'), icon: 'palette', onClick: () => (showThemes = true) },
@@ -1209,7 +1242,6 @@
 		background: var(--hover);
 	}
 
-	.new-tab-btn,
 	.open-folder-btn {
 		flex-shrink: 0;
 		align-self: center;
