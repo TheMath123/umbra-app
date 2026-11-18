@@ -37,6 +37,7 @@
 	import { t } from './i18n.svelte';
 	import type { DocStats } from './types';
 	import { detectEol, applyEol } from './eol';
+	import { renumberForTransaction } from './listRenumber';
 	import type { Eol } from './eol';
 
 	let {
@@ -1409,6 +1410,12 @@
 				extensions: [
 					history(),
 					EditorState.allowMultipleSelections.of(true),
+					// Renumera listas ordenadas após edição do usuário, no mesmo passo de undo.
+					// sequential: os changes são relativos ao doc já editado e a seleção é mapeada.
+					EditorState.transactionFilter.of((tr) => {
+						const changes = renumberForTransaction(tr);
+						return changes ? [tr, { changes, sequential: true }] : tr;
+					}),
 					drawSelection(),
 					highlightSelectionMatches({ minSelectionLength: 2 }),
 					wordCharsData,
@@ -1746,17 +1753,35 @@
 	 * do CodeMirror em linha com quebra visual (clique/Home/End erram a
 	 * linha) — a família monoespaçada sozinha, no mesmo tamanho, não tem
 	 * esse problema. */
+	/* Respiro interno: só padding (nunca margem vertical, o heightmap do
+	 * CodeMirror mede com getBoundingClientRect). O horizontal é igual em
+	 * edição e fora dela; o vertical entra na primeira/última linha visível.
+	 *
+	 * Fundo e moldura vivem no ::before, NÃO na linha: a linha com fundo
+	 * opaco cobria a .cm-selectionLayer (que o CodeMirror pinta atrás do
+	 * texto, z-index -1 dentro do stacking context do .cm-scroller). O
+	 * ::before com z-index -50 entra nesse mesmo contexto (.cm-line e
+	 * .cm-content não criam um), logo fica abaixo da seleção (-1 - posição
+	 * da camada) e abaixo do texto: o fundo aparece, a seleção translúcida
+	 * se pinta por cima dele e o texto/realce de sintaxe fica intacto. */
 	:global(.cm-md-code-line) {
 		position: relative;
-		background: var(--surface);
 		font-family:
 			ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+	}
+
+	/* Especificidade maior que a do tema do editor (`.ͼx .cm-line { padding: 0 }`). */
+	:global(.cm-editor .cm-line.cm-md-code-line) {
+		padding-left: 14px;
+		padding-right: 14px;
 	}
 
 	:global(.cm-md-code-line::before) {
 		content: '';
 		position: absolute;
 		inset: 0;
+		z-index: -50;
+		background: var(--surface);
 		border-left: 1px solid var(--border);
 		border-right: 1px solid var(--border);
 		pointer-events: none;
@@ -1782,8 +1807,8 @@
 
 	:global(.cm-md-code-btn) {
 		position: absolute;
-		top: 6px;
-		right: 8px;
+		top: 8px;
+		right: 10px;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1822,6 +1847,17 @@
 		width: 100%;
 		height: 100%;
 		fill: currentColor;
+	}
+
+	/* Primeira linha: reserva à direita o espaço do botão copiar (22px de
+	 * botão + 10px de margem + folga) para o texto nunca ficar sob ele. */
+	:global(.cm-editor .cm-line.cm-md-code-first) {
+		padding-top: 8px;
+		padding-right: 38px;
+	}
+
+	:global(.cm-editor .cm-line.cm-md-code-last) {
+		padding-bottom: 8px;
 	}
 
 	:global(.cm-md-code-first::before) {
