@@ -1,0 +1,31 @@
+[package]
+name = "umbra_explorer_command"
+version = "0.1.0"
+edition = "2021"
+description = "Comando IExplorerCommand do Umbra para o menu de contexto moderno do Windows 11"
+publish = false
+
+# Crate independente: nao e membro do workspace/crate do app.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62"
+
+[profile.release]
+# Nunca "abort": um panico na DLL e contido por catch_unwind e nao derruba o Explorer.
+panic = "unwind"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

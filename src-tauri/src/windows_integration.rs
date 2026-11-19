@@ -43,32 +43,193 @@ const CONTEXT_MENU_KEYS: [(&str, &str); 2] = [
     ("Directory\\Background\\shell\\Umbra", "%V")
 ];
 
-pub fn set_context_menu(enabled: bool) -> Result<(), String> {
+/// Build mínimo do Windows 11; abaixo disso o menu moderno não existe.
+const WIN11_MIN_BUILD: u32 = 22000;
+/// Nome de identidade do pacote sparse (`Identity Name` do AppxManifest).
+const PACKAGE_NAME: &str = "Umbra.Editor";
+/// Marcador em HKCU: existe quando o pacote moderno foi registrado por nós.
+/// Permite `context_menu_enabled()` sem rodar PowerShell.
+const MODERN_MARKER_KEY: &str = "Software\\Umbra\\ContextMenuModern";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Menu clássico de arquivos Markdown: `(subchave, argumento)`.
+const FILE_MENU_KEYS: [(&str, &str); 2] = [
+    ("SystemFileAssociations\\.md\\shell\\Umbra", "%1"),
+    ("SystemFileAssociations\\.markdown\\shell\\Umbra", "%1")
+];
+
+/// Build do Windows lida de `CurrentBuildNumber` (string no registro).
+fn windows_build() -> Option<u32> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        .ok()?
+        .get_value::<String, _>("CurrentBuildNumber")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn classic_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CONTEXT_MENU_KEYS.into_iter().chain(FILE_MENU_KEYS)
+}
+
+fn write_classic_menu(exe: &str) -> Result<(), String> {
     let hkcu = classes_root();
-    if enabled {
-        let exe = exe_path()?;
-        for (key_path, arg) in CONTEXT_MENU_KEYS {
-            let full = format!("Software\\Classes\\{key_path}");
-            let (key, _) = hkcu.create_subkey(&full).map_err(|e| e.to_string())?;
-            key.set_value("", &CONTEXT_MENU_LABEL).map_err(|e| e.to_string())?;
-            key.set_value("Icon", &format!("\"{exe}\"")).map_err(|e| e.to_string())?;
-            let (cmd, _) = key.create_subkey("command").map_err(|e| e.to_string())?;
-            cmd.set_value("", &format!("\"{exe}\" \"{arg}\"")).map_err(|e| e.to_string())?;
-        }
-    } else {
-        for (key_path, _) in CONTEXT_MENU_KEYS {
-            let full = format!("Software\\Classes\\{key_path}");
-            let _ = hkcu.delete_subkey_all(&full);
-        }
+    for (key_path, arg) in classic_entries() {
+        let full = format!("Software\\Classes\\{key_path}");
+        let (key, _) = hkcu.create_subkey(&full).map_err(|e| e.to_string())?;
+        key.set_value("", &CONTEXT_MENU_LABEL).map_err(|e| e.to_string())?;
+        key.set_value("Icon", &format!("\"{exe}\"")).map_err(|e| e.to_string())?;
+        let (cmd, _) = key.create_subkey("command").map_err(|e| e.to_string())?;
+        cmd.set_value("", &format!("\"{exe}\" \"{arg}\"")).map_err(|e| e.to_string())?;
     }
-    notify_shell_changed();
     Ok(())
 }
 
+fn remove_classic_menu() {
+    let hkcu = classes_root();
+    for (key_path, _) in classic_entries() {
+        let _ = hkcu.delete_subkey_all(format!("Software\\Classes\\{key_path}"));
+    }
+}
+
+/// Escapa um valor para dentro de aspas simples do PowerShell. Além do
+/// apóstrofo ASCII, o PowerShell trata as aspas tipográficas simples como
+/// delimitadores, então todas são dobradas.
+fn ps_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Roda um comando PowerShell oculto. `Ok(())` se saiu com código 0; `Err`
+/// traz stdout+stderr (para identificar códigos como `0x800B0109`).
+fn run_powershell(script: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Não foi possível executar o PowerShell: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let mut text = String::from_utf8_lossy(&output.stderr).to_string();
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&output.stdout));
+        Err(text)
+    }
+}
+
+fn remove_modern_package() {
+    let script = format!(
+        "$ErrorActionPreference='SilentlyContinue'; Get-AppxPackage -Name {} | Remove-AppxPackage",
+        ps_quote(PACKAGE_NAME)
+    );
+    let _ = run_powershell(&script);
+    let _ = classes_root().delete_subkey_all(MODERN_MARKER_KEY);
+}
+
+fn add_modern_package(msix: &str, exe_dir: &str) -> Result<(), String> {
+    let script = format!(
+        "$ErrorActionPreference='Stop'; Add-AppxPackage -Path {} -ExternalLocation {}",
+        ps_quote(msix),
+        ps_quote(exe_dir)
+    );
+    run_powershell(&script)
+}
+
+/// Traduz o erro do `Add-AppxPackage` numa mensagem legível.
+fn modern_failure_warning(detail: &str) -> String {
+    if detail.contains("0x800B0109") || detail.contains("0x800b0109") {
+        "Menu moderno indisponível: o certificado do Umbra não é confiável nesta máquina; usando o menu clássico."
+            .to_string()
+    } else {
+        let first = detail
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("erro desconhecido");
+        let short: String = first.chars().take(200).collect();
+        format!("Menu moderno indisponível: não foi possível registrar o pacote ({short}); usando o menu clássico.")
+    }
+}
+
+/// Liga/desliga o menu de contexto. No `Ok`, o `Option<String>` é um aviso
+/// (o menu clássico foi mantido porque o moderno falhou).
+pub fn set_context_menu(enabled: bool) -> Result<Option<String>, String> {
+    if !enabled {
+        remove_modern_package();
+        remove_classic_menu();
+        notify_shell_changed();
+        return Ok(None);
+    }
+
+    let exe = exe_path()?;
+    write_classic_menu(&exe)?;
+
+    let mut warning = None;
+    if windows_build().is_some_and(|b| b >= WIN11_MIN_BUILD) {
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .map(|d| d.to_string_lossy().trim_start_matches("\\\\?\\").to_string());
+        match exe_dir {
+            Some(dir) => {
+                let msix = format!("{}\\appx\\umbra-context.msix", dir.trim_end_matches('\\'));
+                if std::path::Path::new(&msix).is_file() {
+                    remove_modern_package();
+                    match add_modern_package(&msix, &dir) {
+                        Ok(()) => {
+                            // Pacote ativo: apaga o clássico para não duplicar
+                            // o item em "Mostrar mais opções".
+                            remove_classic_menu();
+                            if let Ok((key, _)) = classes_root().create_subkey(MODERN_MARKER_KEY) {
+                                let _ = key.set_value("", &"1");
+                            }
+                        }
+                        Err(detail) => warning = Some(modern_failure_warning(&detail)),
+                    }
+                } else {
+                    warning = Some(
+                        "Menu moderno indisponível: pacote do menu não encontrado nesta instalação; usando o menu clássico."
+                            .to_string(),
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+    notify_shell_changed();
+    Ok(warning)
+}
+
+/// Barato: só registro (chave clássica ou marcador do pacote moderno).
 pub fn context_menu_enabled() -> bool {
-    classes_root()
-        .open_subkey("Software\\Classes\\Directory\\shell\\Umbra")
-        .is_ok()
+    let hkcu = classes_root();
+    hkcu.open_subkey(MODERN_MARKER_KEY).is_ok()
+        || hkcu.open_subkey("Software\\Classes\\Directory\\shell\\Umbra").is_ok()
 }
 
 // --- Associação de arquivo (.md) ---------------------------------------

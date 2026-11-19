@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pacote de identidade (sparse package) do Umbra. Não contém binários: só dá identidade ao
+  umbra.exe instalado e registra o comando "Abrir com Umbra" no menu de contexto do Windows 11.
+
+  - Version: __VERSION__ é trocado por scripts/build-appx.ps1 (4 partes, ex.: 0.3.0.0).
+  - Publisher: precisa ser idêntico ao Subject do certificado de assinatura (scripts/dev-cert.ps1).
+  - Id da classe COM: precisa ser o mesmo CLSID de src-tauri/explorer-command/src/lib.rs.
+  - Path da DLL: relativo ao local externo (pasta de instalação do app).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  IgnorableNamespaces="uap uap10 rescap com desktop4 desktop5">
+
+  <Identity Name="Umbra.Editor" Publisher="CN=Umbra Dev" Version="__VERSION__" ProcessorArchitecture="neutral" />
+
+  <Properties>
+    <DisplayName>Umbra</DisplayName>
+    <PublisherDisplayName>Umbra Dev</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="Umbra" Executable="umbra.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        AppListEntry="none"
+        DisplayName="Umbra"
+        Description="Umbra Markdown editor"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="Umbra context menu">
+              <com:Class Id="7097A35F-2837-40BF-9259-68A6E84EF60C" Path="appx\umbra_explorer_command.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type=".md">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".markdown">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

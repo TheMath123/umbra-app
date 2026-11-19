@@ -246,11 +246,25 @@ fn get_integration_status() -> IntegrationStatus {
     }
 }
 
+/// Resultado de ligar/desligar o menu de contexto: `warning` vem preenchido
+/// quando o menu moderno falhou e o clássico foi mantido.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextMenuResult {
+    warning: Option<String>,
+}
+
+// Assíncrono: o PowerShell leva segundos e não pode travar a UI; o trabalho
+// bloqueante roda em `spawn_blocking`.
 #[tauri::command]
-fn set_context_menu_integration(enabled: bool) -> Result<(), String> {
+async fn set_context_menu_integration(enabled: bool) -> Result<ContextMenuResult, String> {
     #[cfg(target_os = "windows")]
     {
-        windows_integration::set_context_menu(enabled)
+        tauri::async_runtime::spawn_blocking(move || {
+            windows_integration::set_context_menu(enabled).map(|warning| ContextMenuResult { warning })
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "windows"))]
     {

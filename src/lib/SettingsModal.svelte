@@ -20,6 +20,7 @@
 	let integration = $state<IntegrationStatus | null>(null);
 	let integrationBusy = $state<'contextMenu' | 'fileAssociation' | null>(null);
 	let integrationError = $state<string | null>(null);
+	let integrationWarning = $state<string | null>(null);
 
 	$effect(() => {
 		invoke<IntegrationStatus>('get_integration_status')
@@ -32,10 +33,12 @@
 		const next = !integration[key];
 		integrationBusy = key;
 		integrationError = null;
+		integrationWarning = null;
 		try {
 			const command = key === 'contextMenu' ? 'set_context_menu_integration' : 'set_file_association';
-			await invoke(command, { enabled: next });
+			const result = await invoke<{ warning?: string | null } | null>(command, { enabled: next });
 			integration = { ...integration, [key]: next };
+			if (result?.warning) integrationWarning = result.warning;
 		} catch (e) {
 			integrationError = String(e);
 		} finally {
@@ -293,6 +296,10 @@
 						<p class="integration-error">{integrationError}</p>
 					{/if}
 
+					{#if integrationWarning}
+						<p class="integration-warning" role="status">{integrationWarning}</p>
+					{/if}
+
 					<div class="row stacked">
 						<span class="row-label">
 							{t('settings.contextMenuLabel')}
@@ -302,9 +309,12 @@
 							class="toggle"
 							class:active={integration.contextMenu}
 							disabled={integrationBusy === 'contextMenu'}
+							aria-busy={integrationBusy === 'contextMenu'}
 							onclick={() => toggleIntegration('contextMenu')}
 						>
-							{t(integration.contextMenu ? 'settings.activated' : 'settings.activate')}
+							{integrationBusy === 'contextMenu'
+								? t('settings.working')
+								: t(integration.contextMenu ? 'settings.activated' : 'settings.activate')}
 						</button>
 					</div>
 
@@ -501,6 +511,15 @@
 	.integration-error {
 		background: color-mix(in srgb, var(--danger) 15%, transparent);
 		color: var(--danger);
+		border-radius: 4px;
+		padding: 8px 10px;
+		font-size: 12px;
+		margin: 0 0 10px;
+	}
+
+	.integration-warning {
+		background: color-mix(in srgb, var(--accent) 12%, transparent);
+		color: var(--text);
 		border-radius: 4px;
 		padding: 8px 10px;
 		font-size: 12px;

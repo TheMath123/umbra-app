@@ -14,3 +14,7 @@ vite.config.ts.timestamp-*
 
 # Protótipo nativo (Rust/GPUI)
 /prototype/target
+
+# Menu de contexto do Windows 11: saida do empacotamento e build da DLL
+/src-tauri/explorer-command/out
+/src-tauri/explorer-command/target

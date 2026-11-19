@@ -4,9 +4,10 @@
   "version": "0.3.0",
   "identifier": "com.matheuspa.umbra",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "bun run build",
+    "beforeBundleCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-appx.ps1",
     "frontendDist": "../build"
   },
   "app": {
@@ -38,8 +39,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "explorer-command/out/umbra_explorer_command.dll": "appx/umbra_explorer_command.dll",
+      "explorer-command/out/umbra-context.msix": "appx/umbra-context.msix"
+    },
     "windows": {
       "nsis": {
+        "installerHooks": "windows/hooks.nsh",
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/installer-header.bmp",
         "sidebarImage": "icons/installer-sidebar.bmp"
