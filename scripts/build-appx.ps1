@@ -10,13 +10,13 @@
     umbra_explorer_command.dll
     umbra-context.msix
 
-  Assinatura (opcional): se existir o .pfx, assina o .msix e a DLL. Caminho do .pfx em
-  $env:UMBRA_SIGN_PFX (padrao: %USERPROFILE%\.umbra-signing\umbra-dev.pfx) e senha em
-  $env:UMBRA_SIGN_PFX_PASSWORD (pode ser vazia). Sem .pfx, gera sem assinar (caso do CI).
+  Assinatura (opcional), nesta ordem: (1) certificado "CN=Umbra Dev" valido em
+  Cert:\CurrentUser\My (signtool /s My /sha1); (2) .pfx em $env:UMBRA_SIGN_PFX com senha em
+  $env:UMBRA_SIGN_PFX_PASSWORD (CI); (3) sem nenhum, avisa e gera sem assinar.
 #>
 $ErrorActionPreference = 'Stop'
 
-$RepoRoot   = Split-Path -Parent $PSScriptRoot
+$RepoRoot  = Split-Path -Parent $PSScriptRoot
 $TauriDir   = Join-Path $RepoRoot 'src-tauri'
 $CrateDir   = Join-Path $TauriDir 'explorer-command'
 $CrateToml  = Join-Path $CrateDir 'Cargo.toml'
@@ -114,24 +114,61 @@ $DllOut = Join-Path $OutDir $DllName
 Copy-Item -LiteralPath $DllBuilt -Destination $DllOut -Force
 
 # 6. Assinatura (opcional)
-$pfx = $env:UMBRA_SIGN_PFX
-if (-not $pfx) { $pfx = Join-Path $env:USERPROFILE '.umbra-signing\umbra-dev.pfx' }
+$storeCert = $null
+$store = $null
+try {
+    # .NET direto: o drive Cert: nao existe quando o PSModulePath vem do pwsh 7.
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'CurrentUser')
+    $store.Open('ReadOnly')
+    $storeCert = $store.Certificates |
+        Where-Object {
+            $_.Subject -eq 'CN=Umbra Dev' -and
+            $_.HasPrivateKey -and
+            $_.NotAfter -gt (Get-Date) -and
+            ($_.Extensions |
+                Where-Object { $_ -is [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |
+                ForEach-Object { $_.EnhancedKeyUsages } |
+                Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' })
+        } |
+        Sort-Object NotAfter -Descending |
+        Select-Object -First 1
+} catch {
+    Write-Warning "Nao foi possivel ler o repositorio de certificados (CurrentUser\My): $($_.Exception.Message)"
+} finally {
+    if ($store) { $store.Close() }
+}
 
-if (Test-Path -LiteralPath $pfx) {
+$envPfx = $env:UMBRA_SIGN_PFX
+$mode = $null
+if ($storeCert) {
+    $mode = 'store'
+} elseif ($envPfx -and (Test-Path -LiteralPath $envPfx)) {
+    $mode = 'pfx'
+}
+
+if ($mode) {
     $signtool = Find-SdkTool 'signtool.exe'
     if (-not $signtool) {
-        throw 'signtool.exe nao encontrado, mas existe um .pfx para assinar. Instale o Windows SDK.'
+        throw 'signtool.exe nao encontrado, mas ha certificado para assinar. Instale o Windows SDK.'
     }
-    Write-Host "Assinando com $pfx"
+    if ($mode -eq 'store') {
+        Write-Host "Assinando com o certificado do repositorio do Windows (CN=Umbra Dev, $($storeCert.Thumbprint))"
+    } else {
+        Write-Host "Assinando com o .pfx de UMBRA_SIGN_PFX ($envPfx)"
+    }
     foreach ($file in @($MsixOut, $DllOut)) {
-        $signArgs = @('sign', '/fd', 'SHA256', '/f', $pfx)
-        if ($env:UMBRA_SIGN_PFX_PASSWORD) { $signArgs += @('/p', $env:UMBRA_SIGN_PFX_PASSWORD) }
+        if ($mode -eq 'store') {
+            $signArgs = @('sign', '/fd', 'SHA256', '/s', 'My', '/sha1', $storeCert.Thumbprint)
+        } else {
+            $signArgs = @('sign', '/fd', 'SHA256', '/f', $envPfx)
+            if ($env:UMBRA_SIGN_PFX_PASSWORD) { $signArgs += @('/p', $env:UMBRA_SIGN_PFX_PASSWORD) }
+        }
         $signArgs += $file
         Invoke-Native $signtool $signArgs
     }
     Write-Host 'Assinado: .msix e DLL.'
 } else {
-    Write-Warning "Certificado nao encontrado ($pfx): gerando o pacote SEM assinatura. O menu moderno nao registrara ate assinar (scripts/dev-cert.ps1)."
+    Write-Warning 'Nenhum certificado encontrado (CN=Umbra Dev em Cert:\CurrentUser\My, nem UMBRA_SIGN_PFX): gerando o pacote SEM assinatura. O menu moderno nao registrara ate assinar (scripts/dev-cert.ps1).'
 }
 
 # Staging nao e mais necessario

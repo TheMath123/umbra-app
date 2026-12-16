@@ -13,6 +13,36 @@ const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown"];
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"];
 const PDF_EXTENSIONS: &[&str] = &["pdf"];
 
+// Manter em sincronia com src/lib/paths.ts (TEXT_EXTENSIONS / TEXT_FILENAMES).
+const TEXT_EXTENSIONS: &[&str] = &[
+    // Texto puro
+    "txt", "text", "log", "csv", "tsv",
+    // Configuração
+    "ini", "cfg", "conf", "env", "properties",
+    // Dados
+    "json", "jsonc", "json5", "yaml", "yml", "toml", "xml",
+    // Web e código
+    "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "svelte", "vue", "py", "rs", "go",
+    "java", "c", "h", "cpp", "hpp", "cs", "php", "rb", "sql", "lua",
+    // Shell
+    "sh", "bash", "zsh", "ps1", "psm1", "bat", "cmd",
+    // Diversos
+    "gitignore", "gitattributes", "editorconfig", "dockerfile",
+];
+/// Arquivos sem extensão (ou só com nome) que também são texto; comparação em minúsculas.
+const TEXT_FILENAMES: &[&str] = &[
+    "dockerfile",
+    "makefile",
+    ".gitignore",
+    ".editorconfig",
+    ".env",
+    "license",
+    "readme",
+];
+
+/// Limite de tamanho para abrir um arquivo no editor.
+const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Tipo de um arquivo suportado pela árvore, usado pelo frontend para
 /// decidir qual visualizador abrir.
 #[derive(Serialize, Clone, Copy, PartialEq)]
@@ -21,18 +51,30 @@ enum FileKind {
     Markdown,
     Image,
     Pdf,
+    Text,
 }
 
 fn file_kind_for(path: &Path) -> Option<FileKind> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
     if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) {
         Some(FileKind::Markdown)
     } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
         Some(FileKind::Image)
     } else if PDF_EXTENSIONS.contains(&ext.as_str()) {
         Some(FileKind::Pdf)
+    } else if TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        Some(FileKind::Text)
     } else {
-        None
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        if TEXT_FILENAMES.contains(&name.as_str()) {
+            Some(FileKind::Text)
+        } else {
+            None
+        }
     }
 }
 
@@ -128,7 +170,14 @@ fn list_workspace_tree(root: String) -> Result<Vec<DirNode>, String> {
 
 #[tauri::command]
 fn read_markdown_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| format!("Falha ao ler {path}: {e}"))
+    let meta = fs::metadata(&path).map_err(|e| format!("Falha ao ler {path}: {e}"))?;
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!("Arquivo muito grande (limite de 10 MB): {}", file_name_of(&path)));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Falha ao ler {path}: {e}"))?;
+    // O BOM UTF-8 é UTF-8 válido e segue na string, como antes.
+    String::from_utf8(bytes)
+        .map_err(|_| format!("Arquivo binário ou codificação não suportada: {}", file_name_of(&path)))
 }
 
 #[tauri::command]

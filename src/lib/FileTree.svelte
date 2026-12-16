@@ -30,6 +30,7 @@
 	function iconFor(node: DirNode): IconName {
 		if (node.kind === 'image') return 'image';
 		if (node.kind === 'pdf') return 'picture-pdf';
+		if (node.kind === 'text') return 'text-format';
 		return 'description';
 	}
 

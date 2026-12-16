@@ -6,8 +6,7 @@
   "build": {
     "beforeDevCommand": "bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
-    "beforeBundleCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-appx.ps1",
+    "beforeBuildCommand": "bun run build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-appx.ps1",
     "frontendDist": "../build"
   },
   "app": {

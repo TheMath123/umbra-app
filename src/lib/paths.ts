@@ -3,12 +3,29 @@ import type { FileKind } from './types';
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'];
 const MARKDOWN_EXTENSIONS = ['md', 'markdown'];
 
+// Manter em sincronia com `TEXT_EXTENSIONS` / `TEXT_FILENAMES` em src-tauri/src/lib.rs.
+export const TEXT_EXTENSIONS = [
+	'txt', 'text', 'log', 'csv', 'tsv',
+	'ini', 'cfg', 'conf', 'env', 'properties',
+	'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml',
+	'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'svelte', 'vue',
+	'py', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'rb', 'sql', 'lua',
+	'sh', 'bash', 'zsh', 'ps1', 'psm1', 'bat', 'cmd',
+	'gitignore', 'gitattributes', 'editorconfig', 'dockerfile'
+];
+/** Nomes (minúsculos) de arquivos sem extensão que também são texto. */
+export const TEXT_FILENAMES = [
+	'dockerfile', 'makefile', '.gitignore', '.editorconfig', '.env', 'license', 'readme'
+];
+
 /** Deduz o tipo de um arquivo pela extensão — mesma lógica do backend. */
 export function kindForPath(path: string): FileKind | null {
-	const ext = path.split('.').pop()?.toLowerCase() ?? '';
+	const name = (path.split(/[\\/]/).pop() ?? path).toLowerCase();
+	const ext = name.includes('.') ? (name.split('.').pop() ?? '') : '';
 	if (MARKDOWN_EXTENSIONS.includes(ext)) return 'markdown';
 	if (IMAGE_EXTENSIONS.includes(ext)) return 'image';
 	if (ext === 'pdf') return 'pdf';
+	if (TEXT_FILENAMES.includes(name) || TEXT_EXTENSIONS.includes(ext)) return 'text';
 	return null;
 }
 

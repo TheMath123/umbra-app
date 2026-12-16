@@ -31,9 +31,10 @@
 	import { matchesShortcut } from './shortcuts.svelte';
 	import type { CommandId } from './shortcuts.svelte';
 	import { isExternalLink, resolveRelativePath } from './paths';
-	import { settings, effectiveFontFamily, effectiveFontSize, effectiveLineHeight, effectiveContentWidth } from './settings.svelte';
+	import { FONT_STACKS, settings, effectiveFontFamily, effectiveFontSize, effectiveLineHeight, effectiveContentWidth } from './settings.svelte';
 	import { isDarkThemeActive } from './themes.svelte';
 	import { codeLanguages, highlightStyleFor } from './codeSyntax';
+	import { loadTextLanguage } from './textLanguages';
 	import { t } from './i18n.svelte';
 	import type { DocStats } from './types';
 	import { detectEol, applyEol } from './eol';
@@ -45,12 +46,16 @@
 		content,
 		zoom = 100,
 		active = true,
+		mode = 'markdown',
 		onSave,
 		onNavigate,
 		onStats
 	}: {
 		path: string;
 		content: string;
+		/** `text`: arquivo de texto comum — sem live preview/markdown, com realce
+		 *  de sintaxe pela extensão e fonte monoespaçada. Fixo na criação. */
+		mode?: 'markdown' | 'text';
 		zoom?: number;
 		/** Se essa aba é a visível no momento — a instância continua montada
 		 *  (escondida) quando o usuário troca de aba, pra preservar scroll,
@@ -1258,13 +1263,16 @@
 	// cores do tema — precisa reconfigurar quando o tema muda de claro pra
 	// escuro (ou vice-versa), incluindo o modo "Sistema".
 	const highlightCompartment = new Compartment();
+	// Linguagem do arquivo no modo texto (carregada sob demanda).
+	const languageCompartment = new Compartment();
+	const MONO_FONT = FONT_STACKS.mono;
 
 	function buildEditorTheme() {
 		return EditorView.theme({
 			'&': { color: 'var(--text)', backgroundColor: 'transparent', fontSize: `${effectiveFontSize()}px` },
 			'.cm-content': {
 				padding: '32px 40px 80px',
-				fontFamily: effectiveFontFamily(),
+				fontFamily: mode === 'text' ? MONO_FONT : effectiveFontFamily(),
 				caretColor: 'var(--text)'
 			},
 			'.cm-line': { padding: '0' },
@@ -1402,6 +1410,7 @@
 	function createEditor(doc: string, basePath: string) {
 		destroyEditor();
 		if (!editorHost) return;
+		const isText = mode === 'text';
 		eol = detectEol(doc);
 		view = new EditorView({
 			parent: editorHost,
@@ -1412,10 +1421,15 @@
 					EditorState.allowMultipleSelections.of(true),
 					// Renumera listas ordenadas após edição do usuário, no mesmo passo de undo.
 					// sequential: os changes são relativos ao doc já editado e a seleção é mapeada.
-					EditorState.transactionFilter.of((tr) => {
-						const changes = renumberForTransaction(tr);
-						return changes ? [tr, { changes, sequential: true }] : tr;
-					}),
+					// (só no modo markdown)
+					...(isText
+						? []
+						: [
+								EditorState.transactionFilter.of((tr) => {
+									const changes = renumberForTransaction(tr);
+									return changes ? [tr, { changes, sequential: true }] : tr;
+								})
+							]),
 					drawSelection(),
 					highlightSelectionMatches({ minSelectionLength: 2 }),
 					wordCharsData,
@@ -1425,10 +1439,14 @@
 					// Keymap único e ordenado: com addKeymap: false o markdown não
 					// registra o próprio (em Prec.high), então o Enter da tabela vence.
 					keymap.of([
-						{ key: 'Enter', run: tableEnter },
-						{ key: 'Mod-b', run: toggleWrap('**'), preventDefault: true },
-						{ key: 'Mod-i', run: toggleWrap('*'), preventDefault: true },
-						{ key: 'Mod-k', run: insertLink, preventDefault: true },
+						...(isText
+							? []
+							: [
+									{ key: 'Enter', run: tableEnter },
+									{ key: 'Mod-b', run: toggleWrap('**'), preventDefault: true },
+									{ key: 'Mod-i', run: toggleWrap('*'), preventDefault: true },
+									{ key: 'Mod-k', run: insertLink, preventDefault: true }
+								]),
 						{ key: 'Home', run: smartHome(false), shift: smartHome(true), preventDefault: true },
 						{ key: 'PageDown', run: pageMove(true, false), shift: pageMove(true, true), preventDefault: true },
 						{ key: 'PageUp', run: pageMove(false, false), shift: pageMove(false, true), preventDefault: true },
@@ -1438,13 +1456,16 @@
 						{ win: 'Ctrl-Shift-z', run: redo, preventDefault: true },
 						// Esc só interfere com vários cursores (volta a um); com um só, segue o padrão.
 						{ key: 'Escape', run: (v) => v.state.selection.ranges.length > 1 && simplifySelection(v) },
-						...markdownKeymap,
+						...(isText ? [] : markdownKeymap),
 						indentWithTab,
 						...defaultKeymap,
 						...historyKeymap
 					]),
-					markdown({ extensions: GFM, codeLanguages, addKeymap: false }),
-					livePreviewField(basePath),
+					// Modo markdown: parser + live preview. Modo texto: só a linguagem
+					// do arquivo (compartment, carregada sob demanda logo abaixo).
+					...(isText
+						? [languageCompartment.of([])]
+						: [markdown({ extensions: GFM, codeLanguages, addKeymap: false }), livePreviewField(basePath)]),
 					wrapCompartment.of(settings.lineWrapping ? EditorView.lineWrapping : []),
 					fontCompartment.of(buildEditorTheme()),
 					highlightCompartment.of(syntaxHighlighting(highlightStyleFor(isDarkThemeActive(settings.themeId)))),
@@ -1465,11 +1486,17 @@
 							setHoveredCodeWrap(null);
 						}
 					}),
-					EditorView.domEventHandlers({ mousedown: linkClickHandler(basePath) })
+					...(isText ? [] : [EditorView.domEventHandlers({ mousedown: linkClickHandler(basePath) })])
 				]
 			})
 		});
 		onStats?.(computeStats(view.state));
+		if (isText) {
+			const created = view;
+			loadTextLanguage(basePath).then((lang) => {
+				if (lang && view === created) created.dispatch({ effects: languageCompartment.reconfigure(lang) });
+			});
+		}
 	}
 
 	$effect(() => {

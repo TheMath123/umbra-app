@@ -65,6 +65,39 @@
             <desktop5:ItemType Type=".markdown">
               <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
             </desktop5:ItemType>
+            <desktop5:ItemType Type=".txt">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".log">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".csv">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".json">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".yaml">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".yml">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".toml">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xml">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".ini">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".conf">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".cfg">
+              <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
+            </desktop5:ItemType>
             <desktop5:ItemType Type="Directory">
               <desktop5:Verb Id="OpenWithUmbra" Clsid="7097A35F-2837-40BF-9259-68A6E84EF60C" />
             </desktop5:ItemType>

@@ -1,4 +1,4 @@
-export type FileKind = 'markdown' | 'image' | 'pdf';
+export type FileKind = 'markdown' | 'text' | 'image' | 'pdf';
 
 export interface DirNode {
 	name: string;

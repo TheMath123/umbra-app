@@ -13,6 +13,7 @@ use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST
 
 const CONTEXT_MENU_LABEL: &str = "Abrir com Umbra";
 const PROG_ID: &str = "Umbra.md";
+const PROG_ID_TXT: &str = "Umbra.txt";
 
 fn exe_path() -> Result<String, String> {
     env::current_exe()
@@ -52,10 +53,10 @@ const PACKAGE_NAME: &str = "Umbra.Editor";
 const MODERN_MARKER_KEY: &str = "Software\\Umbra\\ContextMenuModern";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Menu clássico de arquivos Markdown: `(subchave, argumento)`.
-const FILE_MENU_KEYS: [(&str, &str); 2] = [
-    ("SystemFileAssociations\\.md\\shell\\Umbra", "%1"),
-    ("SystemFileAssociations\\.markdown\\shell\\Umbra", "%1")
+/// Extensões que ganham "Abrir com Umbra" no menu clássico (Markdown e texto
+/// comum). Manter em sincronia com `desktop5:ItemType` do AppxManifest.xml.
+const FILE_MENU_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "txt", "log", "csv", "json", "yaml", "yml", "toml", "xml", "ini", "conf", "cfg",
 ];
 
 /// Build do Windows lida de `CurrentBuildNumber` (string no registro).
@@ -70,8 +71,16 @@ fn windows_build() -> Option<u32> {
         .ok()
 }
 
-fn classic_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
-    CONTEXT_MENU_KEYS.into_iter().chain(FILE_MENU_KEYS)
+fn classic_entries() -> Vec<(String, &'static str)> {
+    CONTEXT_MENU_KEYS
+        .into_iter()
+        .map(|(k, a)| (k.to_string(), a))
+        .chain(
+            FILE_MENU_EXTENSIONS
+                .iter()
+                .map(|ext| (format!("SystemFileAssociations\\.{ext}\\shell\\Umbra"), "%1")),
+        )
+        .collect()
 }
 
 fn write_classic_menu(exe: &str) -> Result<(), String> {
@@ -163,7 +172,7 @@ fn add_modern_package(msix: &str, exe_dir: &str) -> Result<(), String> {
 /// Traduz o erro do `Add-AppxPackage` numa mensagem legível.
 fn modern_failure_warning(detail: &str) -> String {
     if detail.contains("0x800B0109") || detail.contains("0x800b0109") {
-        "Menu moderno indisponível: o certificado do Umbra não é confiável nesta máquina; usando o menu clássico."
+        "Menu moderno indisponível: o certificado do Umbra precisa ser confiável na máquina (rode scripts/dev-cert.ps1 como administrador); usando o menu clássico."
             .to_string()
     } else {
         let first = detail
@@ -251,6 +260,20 @@ pub fn set_file_association(enabled: bool) -> Result<(), String> {
             .create_subkey("Software\\Classes\\.md\\OpenWithProgids")
             .map_err(|e| e.to_string())?;
         ext.set_value(PROG_ID, &"").map_err(|e| e.to_string())?;
+
+        let (prog_txt, _) = hkcu
+            .create_subkey(format!("Software\\Classes\\{PROG_ID_TXT}"))
+            .map_err(|e| e.to_string())?;
+        prog_txt.set_value("", &"Documento de texto").map_err(|e| e.to_string())?;
+        let (icon_txt, _) = prog_txt.create_subkey("DefaultIcon").map_err(|e| e.to_string())?;
+        icon_txt.set_value("", &format!("\"{exe}\",0")).map_err(|e| e.to_string())?;
+        let (cmd_txt, _) = prog_txt.create_subkey("shell\\open\\command").map_err(|e| e.to_string())?;
+        cmd_txt.set_value("", &format!("\"{exe}\" \"%1\"")).map_err(|e| e.to_string())?;
+
+        let (ext_txt, _) = hkcu
+            .create_subkey("Software\\Classes\\.txt\\OpenWithProgids")
+            .map_err(|e| e.to_string())?;
+        ext_txt.set_value(PROG_ID_TXT, &"").map_err(|e| e.to_string())?;
     } else {
         if let Ok(ext) =
             hkcu.open_subkey_with_flags("Software\\Classes\\.md\\OpenWithProgids", KEY_SET_VALUE)
@@ -258,6 +281,12 @@ pub fn set_file_association(enabled: bool) -> Result<(), String> {
             let _ = ext.delete_value(PROG_ID);
         }
         let _ = hkcu.delete_subkey_all(format!("Software\\Classes\\{PROG_ID}"));
+        if let Ok(ext) =
+            hkcu.open_subkey_with_flags("Software\\Classes\\.txt\\OpenWithProgids", KEY_SET_VALUE)
+        {
+            let _ = ext.delete_value(PROG_ID_TXT);
+        }
+        let _ = hkcu.delete_subkey_all(format!("Software\\Classes\\{PROG_ID_TXT}"));
     }
     notify_shell_changed();
     Ok(())

@@ -107,7 +107,7 @@
 	// PDF usa o zoom do visualizador nativo — não exibimos nem controlamos.
 	let zoomable = $derived(activeTab && activeTab.kind !== 'pdf');
 	let displayZoom = $derived(
-		activeTab?.kind === 'markdown'
+		activeTab?.kind === 'markdown' || activeTab?.kind === 'text'
 			? activeTab.zoom
 			: activeTab?.kind === 'image'
 				? (imageZoomPercent[activeTab.id] ?? 100)
@@ -177,8 +177,9 @@
 		}
 		try {
 			// Imagem/PDF só precisam do caminho (o visualizador resolve a URL);
-			// markdown carrega o texto para o editor/preview.
-			const content = kind === 'markdown' ? await invoke<string>('read_markdown_file', { path }) : '';
+			// markdown e texto carregam o conteúdo para o editor (o Rust recusa
+			// binário/UTF-8 inválido/arquivo grande com uma mensagem legível).
+			const content = kind === 'markdown' || kind === 'text' ?await invoke<string>('read_markdown_file', { path }) : '';
 			tabs = [...tabs, { id: nextTabId(), path, kind, content, zoom: 100 }];
 			activeTabIndex = tabs.length - 1;
 			error = null;
@@ -475,15 +476,15 @@
 	}
 
 	function zoomIn() {
-		if (activeTab?.kind === 'markdown') setMarkdownZoom(activeTab.zoom + 10);
+		if (activeTab?.kind === 'markdown' || activeTab?.kind === 'text') setMarkdownZoom(activeTab.zoom + 10);
 		else if (activeTab?.kind === 'image') imageViewRefs[activeTab.id]?.zoomIn();
 	}
 	function zoomOut() {
-		if (activeTab?.kind === 'markdown') setMarkdownZoom(activeTab.zoom - 10);
+		if (activeTab?.kind === 'markdown' || activeTab?.kind === 'text') setMarkdownZoom(activeTab.zoom - 10);
 		else if (activeTab?.kind === 'image') imageViewRefs[activeTab.id]?.zoomOut();
 	}
 	function zoomReset() {
-		if (activeTab?.kind === 'markdown') setMarkdownZoom(100);
+		if (activeTab?.kind === 'markdown' || activeTab?.kind === 'text') setMarkdownZoom(100);
 		else if (activeTab?.kind === 'image') imageViewRefs[activeTab.id]?.zoomReset();
 	}
 
@@ -822,9 +823,10 @@
 				{#each tabs as tab (tab.id)}
 					{@const isActive = tab.id === activeTab?.id}
 					<div class="view-slot" hidden={!isActive}>
-						{#if tab.kind === 'markdown'}
+						{#if tab.kind === 'markdown' || tab.kind === 'text'}
 							<MarkdownView
 								path={tab.path}
+								mode={tab.kind === 'text' ? 'text' : 'markdown'}
 								bind:this={markdownViewRefs[tab.id]}
 								content={tab.content}
 								zoom={tab.zoom}
@@ -853,7 +855,7 @@
 			{#if activeTab && zoomable}
 				<div class="status-bar">
 					<div class="status-stats">
-						{#if activeTab.kind === 'markdown' && docStats}
+						{#if (activeTab.kind === 'markdown' || activeTab.kind === 'text') && docStats}
 							<span>{t('app.currentLine', { current: docStats.currentLine, total: docStats.lines })}</span>
 							<span class="sep">·</span>
 							<span>{t('app.characters', { count: docStats.chars.toLocaleString(i18n.locale) })}</span>
