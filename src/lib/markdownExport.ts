@@ -355,7 +355,7 @@ body{background:var(--bg);color:var(--text);font-family:-apple-system,'Segoe UI'
 h1,h2,h3,h4,h5,h6{font-weight:700;line-height:1.3}
 a{color:var(--accent)}
 code{font-family:ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;background:var(--surface);border-radius:4px;padding:0.1em 0.3em;font-size:0.9em}
-pre{background:var(--surface);border-radius:6px;padding:12px 14px;overflow-x:auto}
+pre{background:var(--surface);border-radius:6px;padding:12px 14px;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 pre code{background:none;padding:0}
 blockquote{border-left:3px solid var(--border);margin:0;padding-left:1em;color:var(--text-muted)}
 table{border-collapse:collapse;margin:0.75em 0}

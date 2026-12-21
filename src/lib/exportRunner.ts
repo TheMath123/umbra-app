@@ -6,6 +6,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { DirNode } from './types';
 import { joinPath, baseName } from './paths';
+import { textToMarkdownCodeBlock } from './exportText';
 import { exportMarkdownToDocxBase64, exportMarkdownToHtml, exportMarkdownToText } from './markdownExport';
 
 export type ExportFormat = 'md' | 'txt' | 'html' | 'docx';
@@ -50,15 +51,25 @@ async function writeConverted(format: ExportFormat, sourcePath: string, content:
 	}
 }
 
-/** Exporta um único arquivo markdown já aberto (o conteúdo vem da aba —
+/** Exporta um único arquivo já aberto (o conteúdo vem da aba —
  *  evita reler do disco um arquivo que pode ter alterações não salvas
- *  refletidas só em memória). */
+ *  refletidas só em memória). Arquivo de texto: `txt` grava o conteúdo como
+ *  está; HTML e Word recebem o conteúdo dentro de um bloco de código. */
 export async function exportSingleFile(
 	format: ExportFormat,
 	sourcePath: string,
 	content: string,
-	destPath: string
+	destPath: string,
+	kind: 'markdown' | 'text' = 'markdown'
 ): Promise<void> {
+	if (kind === 'text') {
+		if (format === 'txt') {
+			await invoke('write_markdown_file', { path: destPath, content });
+			return;
+		}
+		await writeConverted(format, sourcePath, textToMarkdownCodeBlock(content, sourcePath), destPath);
+		return;
+	}
 	await writeConverted(format, sourcePath, content, destPath);
 }
 
@@ -98,7 +109,8 @@ export async function exportFolder(
 				const destPath = joinPath(destDir, format === 'md' ? rel : swapExt(rel, format));
 				const content = await invoke<string>('read_markdown_file', { path: file.path });
 				await writeConverted(format, file.path, content, destPath);
-			} else if (format === 'md') {
+			} else if (format === 'md' || file.kind === 'text') {
+				// Texto (.txt, .json…) é copiado como está em todos os formatos.
 				await invoke('copy_file', { source: file.path, destination: joinPath(destDir, rel) });
 			}
 		} catch (e) {

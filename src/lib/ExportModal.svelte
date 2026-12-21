@@ -7,6 +7,7 @@
 	import { exportFolder, exportSingleFile, preparePrintPayload } from './exportRunner';
 	import { exportMarkdownToHtml } from './markdownExport';
 	import { baseName } from './paths';
+	import { plainTextExtension, textToMarkdownCodeBlock } from './exportText';
 	import { t } from './i18n.svelte';
 	import type { DirNode, Tab } from './types';
 
@@ -25,12 +26,17 @@
 	type Scope = 'file' | 'folder';
 	type Format = 'md' | 'txt' | 'html' | 'docx' | 'pdf';
 
-	const canExportFile = $derived(activeTab?.kind === 'markdown');
+	const isExportableKind = (kind: Tab['kind'] | undefined) => kind === 'markdown' || kind === 'text';
+	const canExportFile = $derived(isExportableKind(activeTab?.kind));
+	const isTextTab = $derived(activeTab?.kind === 'text');
 
 	// Só a escolha inicial de escopo acompanha a aba ativa — depois de aberto,
 	// o modal não deve pular de escopo sozinho se o usuário trocar de aba.
-	let scope = $state<Scope>(untrack(() => (activeTab?.kind === 'markdown' ? 'file' : 'folder')));
-	let format = $state<Format>('md');
+	let scope = $state<Scope>(untrack(() => (isExportableKind(activeTab?.kind) ? 'file' : 'folder')));
+	// Arquivo de texto não exporta como markdown: o formato inicial é texto puro.
+	let format = $state<Format>(untrack(() => (activeTab?.kind === 'text' ? 'txt' : 'md')));
+	// Markdown só faz sentido para um arquivo markdown (ou para a pasta inteira).
+	const mdDisabled = (s: Scope) => s === 'file' && isTextTab;
 	let busy = $state(false);
 	let progress = $state<{ done: number; total: number } | null>(null);
 	let error = $state<string | null>(null);
@@ -53,6 +59,7 @@
 	function selectScope(value: Scope) {
 		scope = value;
 		if (value === 'folder' && format === 'pdf') format = 'md';
+		if (mdDisabled(value) && format === 'md') format = 'txt';
 	}
 
 	function onSegmentedKeydown(e: KeyboardEvent) {
@@ -66,7 +73,9 @@
 	async function exportActiveAsPdf() {
 		if (!activeTab) return;
 		const title = titleOf(activeTab.path);
-		const html = await exportMarkdownToHtml(activeTab.content, activeTab.path, title);
+		const markdown =
+			activeTab.kind === 'text' ? textToMarkdownCodeBlock(activeTab.content, activeTab.path) : activeTab.content;
+		const html = await exportMarkdownToHtml(markdown, activeTab.path, title);
 		preparePrintPayload(html);
 		new WebviewWindow(`print-${Date.now()}`, {
 			url: '/?print=1',
@@ -98,13 +107,15 @@
 
 		if (scope === 'file') {
 			if (!activeTab) return;
-			const ext = EXT[realFormat];
-			const suggested = baseName(activeTab.path).replace(/\.[^./\\]+$/, `.${ext}`);
+			const kind = activeTab.kind === 'text' ? 'text' : 'markdown';
+			const ext = kind === 'text' && realFormat === 'txt' ? plainTextExtension(activeTab.path) : EXT[realFormat];
+			const base = baseName(activeTab.path);
+			const suggested = /\.[^./\\]+$/.test(base) ? base.replace(/\.[^./\\]+$/, `.${ext}`) : `${base}.${ext}`;
 			const destPath = await save({ defaultPath: suggested, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
 			if (!destPath) return;
 			busy = true;
 			try {
-				await exportSingleFile(realFormat, activeTab.path, activeTab.content, destPath);
+				await exportSingleFile(realFormat, activeTab.path, activeTab.content, destPath, kind);
 				doneMessage = t('export.fileExported');
 			} catch (e) {
 				error = String(e);
@@ -191,7 +202,7 @@
 					{#each formatOptions as opt (opt.value)}
 						<button
 							class:active={format === opt.value}
-							disabled={busy || (opt.value === 'pdf' && scope === 'folder')}
+							disabled={busy || (opt.value === 'pdf' && scope === 'folder') || (opt.value === 'md' && mdDisabled(scope))}
 							title={opt.value === 'pdf' && scope === 'folder' ? t('export.pdfFolderDisabledTitle') : ''}
 							onclick={() => (format = opt.value)}
 						>
