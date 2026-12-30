@@ -8,7 +8,9 @@
 	import { EditorView, Decoration, WidgetType, keymap, BlockType, drawSelection } from '@codemirror/view';
 	import type { DecorationSet } from '@codemirror/view';
 	import { EditorState, StateField, StateEffect, Compartment, EditorSelection, CharCategory, RangeSet, Prec } from '@codemirror/state';
-	import type { EditorState as EditorStateType, Line, Range, SelectionRange } from '@codemirror/state';
+	import type { EditorState as EditorStateType, Extension, Line, Range, SelectionRange, Transaction } from '@codemirror/state';
+	import { ViewPlugin } from '@codemirror/view';
+	import type { ViewUpdate } from '@codemirror/view';
 	import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
 	import { GFM } from '@lezer/markdown';
 	import { syntaxTree, syntaxHighlighting } from '@codemirror/language';
@@ -35,11 +37,23 @@
 	import { isDarkThemeActive } from './themes.svelte';
 	import { codeLanguages, highlightStyleFor } from './codeSyntax';
 	import { loadTextLanguage } from './textLanguages';
-	import { t } from './i18n.svelte';
+	import { t, i18n } from './i18n.svelte';
+	import {
+		DATA_URI_CHIP_CHARS,
+		LARGE_DOC_CHARS,
+		MAX_WINDOW_CHARS,
+		dataUriBytes,
+		formatBytes,
+		needsNewWindow,
+		windowAround,
+		windowAtCursor
+	} from './previewWindow';
+	import type { PreviewWindow } from './previewWindow';
 	import type { DocStats } from './types';
 	import { detectEol, applyEol } from './eol';
 	import { renumberForTransaction } from './listRenumber';
 	import type { Eol } from './eol';
+	import Icon from './Icon.svelte';
 
 	let {
 		path,
@@ -71,6 +85,40 @@
 	let bodyEl = $state<HTMLDivElement | null>(null);
 	let view: EditorView | null = null;
 	let saving = $state(false);
+
+	/** A partir desse tamanho a aba avisa que o arquivo é grande. */
+	const LARGE_FILE_WARN_BYTES = 5 * 1024 * 1024;
+
+	/** Tamanho em bytes UTF-8, codificado em pedaços num buffer reaproveitado
+	 *  (não duplica um texto de 100 MB na memória). Devolve 0 quando o texto nem
+	 *  no pior caso (3 bytes por unidade) chega ao limite do aviso. */
+	function largeFileBytes(text: string): number {
+		if (text.length * 3 <= LARGE_FILE_WARN_BYTES) return 0;
+		const CHUNK = 65_536;
+		const encoder = new TextEncoder();
+		const buffer = new Uint8Array(CHUNK * 3);
+		let bytes = 0;
+		for (let i = 0; i < text.length; i += CHUNK) {
+			bytes += encoder.encodeInto(text.slice(i, i + CHUNK), buffer).written;
+		}
+		return bytes;
+	}
+
+	// Medido uma única vez, sobre o conteúdo com que a aba abriu.
+	const fileBytes = untrack(() => largeFileBytes(content));
+	let showLargeNotice = $state(fileBytes > LARGE_FILE_WARN_BYTES);
+
+	/** Tamanho em MB com 1 casa, no idioma ativo. */
+	function formatMegabytes(bytes: number): string {
+		const format = new Intl.NumberFormat(i18n.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+		return `${format.format(bytes / (1024 * 1024))} MB`;
+	}
+
+	function dismissLargeNotice() {
+		showLargeNotice = false;
+		// o botão some do DOM: devolve o foco ao texto em vez de deixá-lo no body
+		view?.focus();
+	}
 
 	function resolveImageSrc(basePath: string, src: string): string {
 		if (isExternalLink(src) || src.startsWith('data:')) return src;
@@ -108,6 +156,49 @@
 			wrap.appendChild(img);
 			return wrap;
 		}
+	}
+
+	/** Substitui o texto de uma URI `data:` enorme: desenhar MBs de base64 numa
+	 *  linha travaria o editor. O documento não muda. */
+	class DataUriWidget extends WidgetType {
+		label: string;
+		constructor(label: string) {
+			super();
+			this.label = label;
+		}
+		eq(other: DataUriWidget) {
+			return other.label === this.label;
+		}
+		toDOM() {
+			const span = document.createElement('span');
+			span.className = 'cm-md-data-chip';
+			span.textContent = this.label;
+			return span;
+		}
+		// o clique no chip posiciona o cursor ao lado dele, como em texto
+		ignoreEvent() {
+			return false;
+		}
+	}
+
+	/** Átomo do chip: identifica a URI para o Ctrl+Backspace/Delete. */
+	const dataAtomMark = Decoration.mark({});
+
+	/** Intervalo e rótulo do chip para um nó `URL`, ou null se não for uma URI
+	 *  `data:` grande. Lê só o começo do texto, nunca a URI inteira. */
+	function dataUriChip(state: EditorStateType, from: number, to: number) {
+		if (to - from <= DATA_URI_CHIP_CHARS) return null;
+		// referências usam a forma <data:...>: os "<>" continuam visíveis
+		if (state.doc.sliceString(from, from + 1) === '<') {
+			from++;
+			to--;
+		}
+		if (to - from <= DATA_URI_CHIP_CHARS) return null;
+		const head = state.doc.sliceString(from, from + 256);
+		if (!/^data:/i.test(head)) return null;
+		const size = formatBytes(dataUriBytes(head, to - from), i18n.locale);
+		const key = /^data:image\//i.test(head) ? 'editor.embeddedImage' : 'editor.embeddedData';
+		return { from, to, label: t(key, { size }) };
 	}
 
 	/** Marcador de lista com bolinha: o glifo muda conforme o nível de
@@ -517,8 +608,10 @@
 		return out;
 	}
 
-	type Preview = { deco: DecorationSet; atoms: RangeSet<Decoration> };
+	/** `window` é o trecho decorado (o documento todo abaixo de LARGE_DOC_CHARS). */
+	type Preview = { deco: DecorationSet; atoms: RangeSet<Decoration>; window: PreviewWindow };
 	const refreshPreview = StateEffect.define<null>();
+	const setPreviewWindow = StateEffect.define<PreviewWindow>();
 	const atomMark = Decoration.mark({});
 	const POINTER_SETTLE_MS = 500; // >= tempo padrão de duplo clique do Windows
 	let pointerSelecting = false;
@@ -561,7 +654,12 @@
 	 * somem e só sobra o texto já estilizado; quando o cursor entra, os
 	 * marcadores reaparecem (discretos) para poder editar em texto puro.
 	 */
-	function buildLivePreview(state: EditorStateType, basePath: string): Preview {
+	function buildLivePreview(state: EditorStateType, basePath: string, win: PreviewWindow): Preview {
+		if (state.doc.length <= LARGE_DOC_CHARS) win = { from: 0, to: state.doc.length };
+		// Blocos que cruzam a borda da janela (citação/código gigantes) decoram
+		// só as linhas de dentro dela.
+		const winFirst = state.doc.lineAt(win.from).number;
+		const winLast = state.doc.lineAt(win.to).number;
 		const ranges: { from: number; to: number; deco: Decoration }[] = [];
 		const atoms: Range<Decoration>[] = [];
 		const push = (from: number, to: number, deco: Decoration) => ranges.push({ from, to, deco });
@@ -573,8 +671,24 @@
 		};
 
 		syntaxTree(state).iterate({
+			from: win.from,
+			to: win.to,
 			enter(node) {
 				switch (node.name) {
+					case 'URL': {
+						// Imagem fora de edição vira widget e link fora de edição
+						// esconde a URL; nos demais casos o texto apareceria cru.
+						const parent = node.node.parent;
+						const hidden =
+							(parent?.name === 'Image' || parent?.name === 'Link') && !overlaps(state, parent.from, parent.to);
+						if (hidden) break;
+						const chip = dataUriChip(state, node.from, node.to);
+						if (chip) {
+							push(chip.from, chip.to, Decoration.replace({ widget: new DataUriWidget(chip.label) }));
+							atoms.push(dataAtomMark.range(chip.from, chip.to));
+						}
+						break;
+					}
 					case 'ATXHeading1':
 					case 'ATXHeading2':
 					case 'ATXHeading3':
@@ -694,13 +808,14 @@
 						let depth = 0;
 						for (let p: SyntaxNode | null = node.node; p; p = p.parent) if (p.name === 'Blockquote') depth++;
 						const cls = `cm-md-quote-line cm-md-quote-d${Math.min(depth, 3)}`;
-						const first = state.doc.lineAt(node.from).number;
-						const last = state.doc.lineAt(node.to).number;
+						const first = Math.max(winFirst, state.doc.lineAt(node.from).number);
+						const last = Math.min(winLast, state.doc.lineAt(node.to).number);
 						for (let n = first; n <= last; n++) {
 							const l = state.doc.line(n);
 							push(l.from, l.from, Decoration.line({ class: cls }));
 						}
 						for (const m of node.node.getChildren('QuoteMark')) {
+							if (m.to < win.from || m.from > win.to) continue;
 							const l = state.doc.lineAt(m.from);
 							let end = m.to;
 							if (state.doc.sliceString(end, end + 1) === ' ') end += 1;
@@ -736,11 +851,13 @@
 						if (hideClose) push(lastLine.from, lastLine.to, Decoration.replace({ widget: new FenceHiddenWidget(), block: true }));
 						const firstVis = hideOpen ? firstLine.number + 1 : firstLine.number;
 						const lastVis = hideClose ? lastLine.number - 1 : lastLine.number;
-						for (let n = firstVis; n <= lastVis; n++) {
+						for (let n = Math.max(firstVis, winFirst); n <= Math.min(lastVis, winLast); n++) {
 							push(state.doc.line(n).from, state.doc.line(n).from, Decoration.line({ class: 'cm-md-code-line' }));
 						}
 						push(state.doc.line(firstVis).from, state.doc.line(firstVis).from, Decoration.line({ class: 'cm-md-code-first' }));
 						push(state.doc.line(lastVis).from, state.doc.line(lastVis).from, Decoration.line({ class: 'cm-md-code-last' }));
+						// Botão acima da janela não aparece: não vale copiar o bloco inteiro.
+						if (firstLine.to < win.from) break;
 						// Conteúdo do bloco (sem cercas nem info-string): os CodeText
 						// já trazem as quebras de linha entre si.
 						const code = node.node
@@ -801,9 +918,58 @@
 				ranges.map((r) => r.deco.range(r.from, r.to)),
 				true
 			),
-			atoms: RangeSet.of(atoms, true)
+			atoms: RangeSet.of(atoms, true),
+			window: win
 		};
 	}
+
+	/** Janela atual levada para o documento novo; refeita em torno do cursor se
+	 *  o documento acabou de ficar grande ou se ela inchou (colagem enorme). */
+	function nextWindow(value: Preview, tr: Transaction): PreviewWindow {
+		for (const e of tr.effects) if (e.is(setPreviewWindow)) return e.value;
+		if (!tr.docChanged) return value.window;
+		const { doc, selection } = tr.state;
+		const from = doc.lineAt(tr.changes.mapPos(value.window.from, -1)).from;
+		const to = doc.lineAt(tr.changes.mapPos(value.window.to, 1)).to;
+		const outgrown = tr.startState.doc.length <= LARGE_DOC_CHARS || to - from > MAX_WINDOW_CHARS;
+		return outgrown ? windowAtCursor(doc, selection.main.head) : { from, to };
+	}
+
+	/** Move a janela do preview quando o viewport chega à borda dela. O dispatch
+	 *  fica para o próximo quadro: dentro de `update` o CodeMirror não aceita. */
+	const previewWindowPlugin = (field: StateField<Preview>) =>
+		ViewPlugin.fromClass(
+			class {
+				raf = 0;
+				view: EditorView;
+				constructor(v: EditorView) {
+					this.view = v;
+					this.check();
+				}
+				update(_: ViewUpdate) {
+					this.check();
+				}
+				stale() {
+					const v = this.view;
+					const length = v.state.doc.length;
+					return length > LARGE_DOC_CHARS && needsNewWindow(v.state.field(field).window, v.viewport, length);
+				}
+				check() {
+					// durante um gesto de mouse o preview fica congelado; o
+					// refreshPreview do fim do gesto passa por aqui de novo
+					if (this.raf || pointerSelecting || !this.stale()) return;
+					this.raf = requestAnimationFrame(() => {
+						this.raf = 0;
+						const v = this.view;
+						if (view !== v || pointerSelecting || !this.stale()) return;
+						v.dispatch({ effects: setPreviewWindow.of(windowAround(v.state.doc, v.viewport)) });
+					});
+				}
+				destroy() {
+					cancelAnimationFrame(this.raf);
+				}
+			}
+		);
 
 	/**
 	 * Precisa ser um StateField, não um ViewPlugin: decorações de bloco
@@ -812,9 +978,9 @@
 	 * not be specified via plugins".
 	 */
 	function livePreviewField(basePath: string) {
-		return StateField.define<Preview>({
+		const field: StateField<Preview> = StateField.define<Preview>({
 			create(state) {
-				return buildLivePreview(state, basePath);
+				return buildLivePreview(state, basePath, windowAtCursor(state.doc, state.selection.main.head));
 			},
 			update(value, tr) {
 				// O parser de markdown roda em segundo plano para documentos
@@ -825,19 +991,21 @@
 				// formatação quando algo mais disparava um recálculo (como
 				// clicar e mover o cursor).
 				const treeChanged = syntaxTree(tr.startState) !== syntaxTree(tr.state);
-				const forced = tr.effects.some((e) => e.is(refreshPreview));
+				const forced = tr.effects.some((e) => e.is(refreshPreview) || e.is(setPreviewWindow));
 				const frozen =
 					pointerSelecting && !tr.docChanged && !treeChanged && !forced && tr.isUserEvent('select.pointer');
+				const win = nextWindow(value, tr);
 				if (!frozen && (tr.docChanged || tr.selection || treeChanged || forced)) {
-					return buildLivePreview(tr.state, basePath);
+					return buildLivePreview(tr.state, basePath, win);
 				}
-				return { deco: value.deco.map(tr.changes), atoms: value.atoms.map(tr.changes) };
+				return { deco: value.deco.map(tr.changes), atoms: value.atoms.map(tr.changes), window: win };
 			},
 			provide: (field) => [
 				EditorView.decorations.from(field, (v) => v.deco),
 				EditorView.atomicRanges.of((v) => v.state.field(field).atoms)
 			]
 		});
+		return [field, previewWindowPlugin(field)];
 	}
 
 	function linkNodeAt(editorView: EditorView, pos: number): SyntaxNode | null {
@@ -1116,6 +1284,16 @@
 		return changes.length ? changes : null;
 	}
 
+	function touchesDataChip(v: EditorView, head: number, forward: boolean): boolean {
+		return v.state.facet(EditorView.atomicRanges).some((atoms) => {
+			let hit = false;
+			atoms(v).between(head, head, (from, to, value) => {
+				if (value === dataAtomMark && head === (forward ? from : to)) hit = true;
+			});
+			return hit;
+		});
+	}
+
 	/** Com vários cursores cada um é tratado isoladamente, numa única
 	 *  transação (um passo de undo). Cursor sem alvo próprio (início/fim de
 	 *  linha, fim do documento) apaga um caractere, como o comando padrão. */
@@ -1127,6 +1305,9 @@
 			const plan = new Map<SelectionRange, { from: number; to: number }[]>();
 			for (const r of ranges) {
 				if (!r.empty) continue;
+				// colado num chip de URI: o comando padrão apaga a URI inteira
+				// (o daqui cortaria só um pedaço do base64)
+				if (touchesDataChip(v, r.head, forward)) continue;
 				const changes = mdDeleteWordChanges(state, r.head, forward);
 				if (changes) plan.set(r, changes);
 			}
@@ -1367,7 +1548,8 @@
 
 	/** Texto atual do editor (quebras normalizadas em "\n"). */
 	export function getText(): string {
-		return view ? view.state.doc.toString() : content;
+		const state = view?.state ?? hibernated;
+		return state ? state.doc.toString() : content;
 	}
 
 	function computeStats(state: EditorStateType): DocStats {
@@ -1390,21 +1572,79 @@
 		});
 	}
 
-	function destroyEditor() {
-		clearTimeout(saveTimer);
-		// Rede de segurança: se ainda há edição pendente (o fluxo normal já faz
-		// flushSave antes), grava o último texto antes de descartar o editor.
-		if (savePending && view) {
-			savePending = false;
-			const text = applyEol(view.state.doc.toString(), eol);
-			Promise.resolve(onSave(text)).catch((e) => console.error('Falha ao salvar:', e));
-		}
+	/** Aba fora de vista há esse tempo libera o editor (DOM e plugins). */
+	const HIBERNATE_MS = 5 * 60 * 1000;
+	let hibernateTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Estado (texto, seleção, desfazer) da aba em repouso, sem EditorView. */
+	let hibernated: EditorStateType | null = null;
+	/** Primeira linha visível e sua distância ao topo da área rolável. Quem rola
+	 *  é o `.body`, não o `.cm-scroller`, então o scrollSnapshot() do CodeMirror
+	 *  não serve aqui; e a aba escondida já não informa a própria rolagem. */
+	let scrollAnchor: { pos: number; offset: number } | null = null;
+	/** Modo texto: pode terminar de carregar com a aba em repouso. */
+	let textLanguage: Extension | null = null;
+
+	function rememberScroll() {
+		if (!view || !bodyEl?.clientHeight) return;
+		const top = bodyEl.getBoundingClientRect().top;
+		const block = view.lineBlockAtHeight(top - view.documentTop);
+		scrollAnchor = { pos: block.from, offset: view.documentTop + block.top - top };
+	}
+
+	/** Descarta o EditorView e o que estiver agendado em torno dele. */
+	function disposeView() {
 		cancelAnimationFrame(statsRaf);
 		clearTimeout(refreshTimer);
 		releasePointer?.();
 		pointerSelecting = false;
+		setHoveredCodeWrap(null);
 		view?.destroy();
 		view = null;
+	}
+
+	async function hibernate() {
+		const current = view;
+		if (!current) return;
+		await flushSave();
+		// a aba pode ter voltado ou sido fechada enquanto gravava
+		if (view !== current || active) return;
+		hibernated = current.state;
+		disposeView();
+	}
+
+	function wake() {
+		if (!hibernated || !editorHost) return;
+		view = new EditorView({ state: hibernated, parent: editorHost });
+		hibernated = null;
+		// as configurações podem ter mudado sem editor para recebê-las
+		view.dispatch({
+			effects: [
+				fontCompartment.reconfigure(buildEditorTheme()),
+				wrapCompartment.reconfigure(settings.lineWrapping ? EditorView.lineWrapping : []),
+				highlightCompartment.reconfigure(
+					syntaxHighlighting(highlightStyleFor(isDarkThemeActive(settings.themeId)))
+				),
+				...(textLanguage ? [languageCompartment.reconfigure(textLanguage)] : []),
+				...(scrollAnchor
+					? [EditorView.scrollIntoView(scrollAnchor.pos, { y: 'start', yMargin: scrollAnchor.offset })]
+					: [])
+			]
+		});
+	}
+
+	function destroyEditor() {
+		clearTimeout(saveTimer);
+		clearTimeout(hibernateTimer);
+		// Rede de segurança: se ainda há edição pendente (o fluxo normal já faz
+		// flushSave antes), grava o último texto antes de descartar o editor.
+		const state = view?.state ?? hibernated;
+		if (savePending && state) {
+			savePending = false;
+			const text = applyEol(state.doc.toString(), eol);
+			Promise.resolve(onSave(text)).catch((e) => console.error('Falha ao salvar:', e));
+		}
+		disposeView();
+		hibernated = null;
 	}
 
 	function createEditor(doc: string, basePath: string) {
@@ -1470,6 +1710,7 @@
 					fontCompartment.of(buildEditorTheme()),
 					highlightCompartment.of(syntaxHighlighting(highlightStyleFor(isDarkThemeActive(settings.themeId)))),
 					EditorView.updateListener.of((u) => {
+						if (u.docChanged && scrollAnchor) scrollAnchor.pos = u.changes.mapPos(scrollAnchor.pos);
 						if (u.docChanged) scheduleSave();
 						if (u.docChanged || u.selectionSet) scheduleStats();
 					}),
@@ -1492,9 +1733,9 @@
 		});
 		onStats?.(computeStats(view.state));
 		if (isText) {
-			const created = view;
 			loadTextLanguage(basePath).then((lang) => {
-				if (lang && view === created) created.dispatch({ effects: languageCompartment.reconfigure(lang) });
+				textLanguage = lang;
+				if (lang) view?.dispatch({ effects: languageCompartment.reconfigure(lang) });
 			});
 		}
 	}
@@ -1567,10 +1808,16 @@
 	});
 
 	// A instância continua montada quando a aba não está ativa (ver `active`
-	// acima) — ao voltar pra ela, reemite as estatísticas, já que nenhuma
+	// acima); fora de vista por HIBERNATE_MS, só o estado é mantido. Ao voltar,
+	// recria o editor se preciso e reemite as estatísticas, já que nenhuma
 	// mudança de documento/seleção acontece só por ficar visível de novo.
 	$effect(() => {
-		if (active && view) onStats?.(computeStats(view.state));
+		if (!active) {
+			hibernateTimer = setTimeout(hibernate, HIBERNATE_MS);
+			return () => clearTimeout(hibernateTimer);
+		}
+		untrack(wake);
+		if (view) onStats?.(computeStats(view.state));
 	});
 
 	/** Clique na lateral/abaixo do texto: posiciona o caret na linha mais
@@ -1600,23 +1847,93 @@
 <svelte:window onkeydown={onWindowKeydown} onkeyup={onWindowKeyup} onblur={onWindowBlur} />
 
 <div class="view">
-	<span class="status" hidden={!saving}>{t('editor.saving')}</span>
-	<div class="body" bind:this={bodyEl} onmousedown={onBodyMouseDown} onkeydown={() => {}} role="presentation">
+	{#if showLargeNotice}
+		<div class="large-notice" role="status">
+			<p>{t('editor.largeFileNotice', { size: formatMegabytes(fileBytes) })}</p>
+			<button
+				type="button"
+				class="large-notice-close"
+				onclick={dismissLargeNotice}
+				aria-label={t('editor.dismissNotice')}
+				title={t('editor.dismissNotice')}
+			>
+				<Icon name="close" size={14} />
+			</button>
+		</div>
+	{/if}
+	<!-- o indicador de gravação se ancora aqui, para não cobrir a faixa -->
+	<div class="stage">
+		<span class="status" hidden={!saving}>{t('editor.saving')}</span>
 		<div
-			class="doc-host"
-			style="zoom: {zoom}%; max-width: {effectiveContentWidth()};"
-			bind:this={editorHost}
-		></div>
+			class="body"
+			bind:this={bodyEl}
+			onscroll={rememberScroll}
+			onmousedown={onBodyMouseDown}
+			onkeydown={() => {}}
+			role="presentation"
+		>
+			<div
+				class="doc-host"
+				style="zoom: {zoom}%; max-width: {effectiveContentWidth()};"
+				bind:this={editorHost}
+			></div>
+		</div>
 	</div>
 </div>
 
 <style>
 	.view {
-		position: relative;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
 		min-width: 0;
+	}
+
+	.large-notice {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 4px 8px 4px 16px;
+		color: var(--text-muted);
+		font-size: 12px;
+		background: var(--surface);
+		border-bottom: 1px solid var(--border);
+	}
+
+	.large-notice p {
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+	}
+
+	.large-notice-close {
+		display: inline-flex;
+		flex-shrink: 0;
+		padding: 4px;
+		border: none;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+
+	.large-notice-close:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+
+	.large-notice-close:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+
+	.stage {
+		position: relative;
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
 	}
 
 	.status {
@@ -1704,6 +2021,17 @@
 		background: var(--surface);
 		border-radius: 4px;
 		padding: 0.1em 0.3em;
+	}
+
+	/* Chip no lugar de uma URI data: gigante. Mesma caixa do código inline,
+	 * texto apagado: é uma marca, não conteúdo. */
+	:global(.cm-md-data-chip) {
+		font-size: 0.85em;
+		color: var(--text-muted);
+		background: var(--surface);
+		border-radius: 4px;
+		padding: 0.1em 0.3em;
+		white-space: nowrap;
 	}
 
 	:global(.cm-md-link) {

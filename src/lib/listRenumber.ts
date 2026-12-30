@@ -9,6 +9,8 @@ export interface Span {
 }
 
 const MARK_RE = /^(\d+)([.)])$/;
+/** Quanto além do trecho editado a árvore de sintaxe precisa estar pronta. */
+const LOOKAHEAD_CHARS = 2000;
 
 /** Mudanças que renumeram o OrderedList (só dígitos, só quando diferem). */
 function renumberList(state: EditorState, list: SyntaxNode, out: Map<number, ChangeSpec>): void {
@@ -42,7 +44,12 @@ function renumberList(state: EditorState, list: SyntaxNode, out: Map<number, Cha
 export function renumberChanges(state: EditorState, ranges: Span[]): ChangeSpec[] {
 	if (ranges.length === 0) return [];
 	const len = state.doc.length;
-	const tree = ensureSyntaxTree(state, len, 50);
+	// Só garante a árvore até o fim do trecho editado (mais uma folga): analisar o
+	// documento inteiro a cada tecla pesa em arquivos grandes. O que da lista
+	// passar disso é renumerado só até onde a árvore já cobre.
+	const last = ranges.reduce((max, r) => Math.max(max, r.to), 0);
+	const upto = Math.min(len, state.doc.lineAt(Math.min(last, len)).to + LOOKAHEAD_CHARS);
+	const tree = ensureSyntaxTree(state, upto, 50);
 	if (!tree) return [];
 	const out = new Map<number, ChangeSpec>();
 	const seen = new Set<number>();

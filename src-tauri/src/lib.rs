@@ -41,7 +41,7 @@ const TEXT_FILENAMES: &[&str] = &[
 ];
 
 /// Limite de tamanho para abrir um arquivo no editor.
-const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_READ_BYTES: u64 = 200 * 1024 * 1024;
 
 /// Tipo de um arquivo suportado pela árvore, usado pelo frontend para
 /// decidir qual visualizador abrir.
@@ -172,7 +172,7 @@ fn list_workspace_tree(root: String) -> Result<Vec<DirNode>, String> {
 fn read_markdown_file(path: String) -> Result<String, String> {
     let meta = fs::metadata(&path).map_err(|e| format!("Falha ao ler {path}: {e}"))?;
     if meta.len() > MAX_READ_BYTES {
-        return Err(format!("Arquivo muito grande (limite de 10 MB): {}", file_name_of(&path)));
+        return Err(format!("Arquivo muito grande (limite de 200 MB): {}", file_name_of(&path)));
     }
     let bytes = fs::read(&path).map_err(|e| format!("Falha ao ler {path}: {e}"))?;
     // O BOM UTF-8 é UTF-8 válido e segue na string, como antes.

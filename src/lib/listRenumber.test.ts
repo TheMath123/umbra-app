@@ -73,3 +73,10 @@ test('sem mudança nas listas: nada é reescrito', () => {
 	const s = EditorState.create({ doc, extensions: [markdown({ extensions: GFM })] });
 	expect(renumberChanges(s, [{ from: doc.length - 2, to: doc.length }])).toEqual([]);
 });
+
+test('doc grande: renumera a lista do topo sem depender do resto', () => {
+	const doc = '1. a\n2. b\n3. c\n4. d\n\n' + 'texto de enchimento.\n\n'.repeat(25_000);
+	const from = doc.indexOf('2. b');
+	const out = edit(doc, from, from + 3, '');
+	expect(out.slice(0, 16)).toBe('1. a\nb\n2. c\n3. d');
+});

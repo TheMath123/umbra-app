@@ -52,6 +52,10 @@
   "editor.saving": "Saving…",
   "editor.copyCode": "Copy code",
   "editor.copied": "Copied",
+  "editor.embeddedImage": "embedded image · {size}",
+  "editor.embeddedData": "embedded data · {size}",
+  "editor.largeFileNotice": "Large file ({size}). Formatting is applied only to the visible part to keep the editor light.",
+  "editor.dismissNotice": "Dismiss",
 
   "tabs.close": "Close ({shortcut})",
   "tabs.newUntitled": "New untitled tab",

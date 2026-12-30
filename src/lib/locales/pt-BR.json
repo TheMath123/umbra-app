@@ -52,6 +52,10 @@
   "editor.saving": "Salvando…",
   "editor.copyCode": "Copiar código",
   "editor.copied": "Copiado",
+  "editor.embeddedImage": "imagem embutida · {size}",
+  "editor.embeddedData": "dados embutidos · {size}",
+  "editor.largeFileNotice": "Arquivo grande ({size}). A formatação é aplicada só ao trecho visível para manter o editor leve.",
+  "editor.dismissNotice": "Fechar aviso",
 
   "tabs.close": "Fechar ({shortcut})",
   "tabs.newUntitled": "Nova aba sem título",
