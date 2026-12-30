@@ -49,6 +49,8 @@
 		windowAtCursor
 	} from './previewWindow';
 	import type { PreviewWindow } from './previewWindow';
+	import { blobKey, dataUriToBlob, findDefinition, imageDefsField, imageRefLabel } from './imageRefs';
+	import type { ImageDef } from './imageRefs';
 	import type { DocStats } from './types';
 	import { detectEol, applyEol } from './eol';
 	import { renumberForTransaction } from './listRenumber';
@@ -125,6 +127,61 @@
 		return convertFileSrc(resolveRelativePath(basePath, src));
 	}
 
+	/** Blob URL por URI `data:` grande (ver blobKey). Sobrevive à hibernação,
+	 *  porque o estado volta com as decorações; revogada em destroyEditor. */
+	const blobUrls = new Map<string, string>();
+
+	function revokeBlobUrls() {
+		for (const url of blobUrls.values()) if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+		blobUrls.clear();
+	}
+
+	/** `src` do destino de imagem em [from, to). O base64 só é copiado do
+	 *  documento quando ainda não está no cache. */
+	function urlSrc(state: EditorStateType, basePath: string, from: number, to: number, key?: string): string {
+		if (state.doc.sliceString(from, from + 1) === '<' && state.doc.sliceString(to - 1, to) === '>') {
+			from++;
+			to--;
+		}
+		if (to - from <= DATA_URI_CHIP_CHARS || !/^data:/i.test(state.doc.sliceString(from, from + 5))) {
+			return resolveImageSrc(basePath, state.doc.sliceString(from, to));
+		}
+		key ??= blobKey(to - from, (a, b) => state.doc.sliceString(from + a, from + b));
+		let url = blobUrls.get(key);
+		if (url === undefined) {
+			const uri = state.doc.sliceString(from, to);
+			const blob = dataUriToBlob(uri);
+			url = blob ? URL.createObjectURL(blob) : uri;
+			blobUrls.set(key, url);
+		}
+		return url;
+	}
+
+	/** Descarta definições que a árvore, onde já chegou, mostra não serem uma
+	 *  (ex.: dentro de bloco de código); além dela vale a leitura do texto. */
+	function isDefinition(state: EditorStateType, def: ImageDef): boolean {
+		const tree = syntaxTree(state);
+		if (def.to >= tree.length && tree.length < state.doc.length) return true;
+		for (let n: SyntaxNode | null = tree.resolveInner(def.urlFrom, 1); n; n = n.parent) {
+			if (n.name === 'LinkReference') return true;
+		}
+		return false;
+	}
+
+	/** `src` e texto alternativo de um nó `Image`, inline ou por referência;
+	 *  null quando não há destino. */
+	function imageSource(node: SyntaxNode, state: EditorStateType, basePath: string) {
+		const marks = node.getChildren('LinkMark');
+		const alt = marks.length >= 2 ? state.doc.sliceString(marks[0].to, marks[1].from) : '';
+		const url = node.getChild('URL');
+		if (url) return { src: urlSrc(state, basePath, url.from, url.to), alt };
+		if (marks.length !== 2) return null; // `![alt]()`
+		const linkLabel = node.getChild('LinkLabel');
+		const label = imageRefLabel(alt, linkLabel && state.doc.sliceString(linkLabel.from, linkLabel.to));
+		const def = findDefinition(state.field(imageDefsField), label, (d) => isDefinition(state, d));
+		return def ? { src: urlSrc(state, basePath, def.urlFrom, def.urlTo, def.key), alt } : null;
+	}
+
 	function followLink(basePath: string, href: string) {
 		if (isExternalLink(href)) {
 			openUrl(href).catch(() => {});
@@ -144,12 +201,15 @@
 		eq(other: ImageWidget) {
 			return other.src === this.src && other.alt === this.alt;
 		}
-		toDOM() {
+		toDOM(view: EditorView) {
 			// Wrapper com padding: margem no img vazaria pra fora do .cm-line e o
 			// CodeMirror mede a altura sem ela.
 			const wrap = document.createElement('span');
 			wrap.className = 'cm-md-image-wrap';
 			const img = document.createElement('img');
+			img.decoding = 'async';
+			img.loading = 'lazy';
+			img.addEventListener('load', () => view.requestMeasure(), { once: true });
 			img.src = this.src;
 			img.alt = this.alt;
 			img.className = 'cm-md-image';
@@ -549,10 +609,9 @@
 				return `<span class="cm-md-link cm-md-link-live" data-href="${escapeAttr(href)}">${renderRange(node, from, to, state, basePath)}</span>`;
 			}
 			case 'Image': {
-				const url = node.getChild('URL');
-				if (!url) return escapeHtml(slice(node.from, node.to));
-				const { from, to } = inner('LinkMark');
-				return `<img class="cm-md-cell-image" src="${escapeAttr(resolveImageSrc(basePath, slice(url.from, url.to)))}" alt="${escapeAttr(slice(from, to))}">`;
+				const image = imageSource(node, state, basePath);
+				if (!image) return escapeHtml(slice(node.from, node.to));
+				return `<img class="cm-md-cell-image" decoding="async" loading="lazy" src="${escapeAttr(image.src)}" alt="${escapeAttr(image.alt)}">`;
 			}
 			case 'Escape':
 				return escapeHtml(slice(node.from + 1, node.to));
@@ -754,15 +813,11 @@
 					case 'Image': {
 						const focused = overlaps(state, node.from, node.to);
 						if (!focused) {
-							const urlNode = node.node.getChild('URL');
-							const url = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to) : '';
-							const marks = node.node.getChildren('LinkMark');
-							const alt = marks.length >= 2 ? state.doc.sliceString(marks[0].to, marks[1].from) : '';
-							push(
-								node.from,
-								node.to,
-								Decoration.replace({ widget: new ImageWidget(resolveImageSrc(basePath, url), alt) })
-							);
+							// sem definição para a referência, fica o texto
+							const image = imageSource(node.node, state, basePath);
+							if (image) {
+								push(node.from, node.to, Decoration.replace({ widget: new ImageWidget(image.src, image.alt) }));
+							}
 						}
 						break;
 					}
@@ -1005,7 +1060,7 @@
 				EditorView.atomicRanges.of((v) => v.state.field(field).atoms)
 			]
 		});
-		return [field, previewWindowPlugin(field)];
+		return [imageDefsField, field, previewWindowPlugin(field)];
 	}
 
 	function linkNodeAt(editorView: EditorView, pos: number): SyntaxNode | null {
@@ -1645,6 +1700,7 @@
 		}
 		disposeView();
 		hibernated = null;
+		revokeBlobUrls();
 	}
 
 	function createEditor(doc: string, basePath: string) {
